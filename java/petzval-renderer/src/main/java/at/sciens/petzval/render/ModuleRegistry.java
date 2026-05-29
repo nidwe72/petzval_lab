@@ -20,10 +20,11 @@ public final class ModuleRegistry {
 
     public ModuleRegistry() {
         register(new PassthroughModule());
-        register(new CaModule());
+        register(new FilterModule()); // Phase 11.J — successor of CaModule.
         register(new DeblurModule());
         register(new SharpenModule());
         register(new BwModule());
+        register(new DeepInvModule());
     }
 
     public void register(Module m) {

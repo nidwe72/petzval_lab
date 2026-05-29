@@ -26,7 +26,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   static const _bwModuleId = 'bw';
   static const _sharpenModuleId = 'sharpen';
   static const _deblurModuleId = 'deblur';
-  static const _caModuleId = 'ca';
+  // Phase 11.J: the slug was `ca` in v1/v2 (classical CA correction stub).
+  // After the FilterModule repurpose it's `filter` (spectral channel
+  // selector / virtual green filter). Recipe migration handles the rename.
+  static const _filterModuleId = 'filter';
 
   final Renderer _renderer = Renderer.create();
   final WorkspaceRepo _repo = WorkspaceRepo();
@@ -39,6 +42,13 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   int _completedRenders = 0;
   int _renderSeq = 0;
   Timer? _autosaveTimer;
+  // Snapshot of the DeepInv algorithm's params at the moment Apply was last
+  // pressed. The Apply button is enabled iff the current deepinv sub-state
+  // differs from this snapshot (i.e., user moved a slider after Apply).
+  // Stays null until the first Apply, which means the button is enabled
+  // on workspace open when DeepInv is the active algorithm — that initial
+  // press kicks off the cache-populating first render (Phase 11.G).
+  Map<String, dynamic>? _deepInvLastApplied;
   // In-flight thumbnail save started by _onWillPop; popped back to the browser
   // so it can await completion before refreshing the workspace tile.
   Future<void>? _pendingThumbnailSave;
@@ -75,7 +85,11 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       // should be recipe-active. Old recipes had CA/Deblur/Sharpen as
       // active=false which caused Sharpen's Strength slider to do nothing.
       recipe = recipe.withModules(recipe.modules.map((m) {
-        if (!m.active && (m.id == 'ca' || m.id == 'deblur' || m.id == 'sharpen')) {
+        // Pre-v3 workspaces named the module `ca`; Recipe.fromMap has
+        // already migrated it to `filter` by this point. Either id works
+        // as a defensive check.
+        if (!m.active && (m.id == 'filter' || m.id == 'ca'
+            || m.id == 'deblur' || m.id == 'sharpen')) {
           return m.copyWith(active: true);
         }
         return m;
@@ -98,10 +112,38 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   Map<String, dynamic> _renderRequest(Recipe recipe, {required bool fullRes}) {
+    // The recipe stores Sharpening as a single module with an algorithm
+    // picker + nested per-algorithm sub-state. The wire format wants one
+    // entry per backend module ("sharpen" for LapSRN, "deepinv" for
+    // DeepInv); we emit both with the active flag set per the picker.
+    final expanded = <Map<String, dynamic>>[];
+    for (final m in recipe.modules) {
+      if (m.id == _sharpenModuleId) {
+        final algo = (m.params['algorithm'] as String?) ?? 'deepinv';
+        final algorithms =
+            m.params['algorithms'] as Map<String, dynamic>? ?? const {};
+        final lapsrnParams = Map<String, dynamic>.from(
+            algorithms['lapsrn'] as Map? ?? const {});
+        final deepInvParams = Map<String, dynamic>.from(
+            algorithms['deepinv'] as Map? ?? Map.from(kDeepInvDefaults));
+        expanded.add({
+          'id': 'sharpen',
+          'active': m.active && algo == 'lapsrn',
+          'params': lapsrnParams,
+        });
+        expanded.add({
+          'id': 'deepinv',
+          'active': m.active && algo == 'deepinv',
+          'params': deepInvParams,
+        });
+      } else {
+        expanded.add(m.toJson());
+      }
+    }
     return {
       'targetLongEdge': _previewLongEdge,
       'fullRes': fullRes,
-      'modules': recipe.modules.map((m) => m.toJson()).toList(),
+      'modules': expanded,
     };
   }
 
@@ -153,6 +195,101 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     setState(() => _recipe = recipe.withModules(newModules));
     _render();
     _scheduleAutosave();
+  }
+
+  // ---- Sharpen v2 helpers (algorithm picker + per-algorithm sub-state) ----
+
+  /// Whether DeepInv is offered as an algorithm option. Linux + Web only —
+  /// per SPEC §9.2 / §8.2.B the Python sidecar + PyTorch CPU stack is
+  /// excluded from Android.
+  bool get _deepInvAvailable {
+    if (kIsWeb) return true;
+    return Platform.isLinux;
+  }
+
+  String _sharpenAlgorithm(ModuleConfig sharpen) {
+    final stored = sharpen.params['algorithm'] as String?;
+    if (stored == 'lapsrn' || stored == 'deepinv') return stored!;
+    // Default = DeepInv on Linux + Web (per §6.4); fall back to LapSRN on
+    // platforms where DeepInv isn't available.
+    return _deepInvAvailable ? 'deepinv' : 'lapsrn';
+  }
+
+  Map<String, dynamic> _sharpenAlgoParams(ModuleConfig sharpen, String algo) {
+    final algorithms =
+        sharpen.params['algorithms'] as Map<String, dynamic>? ?? const {};
+    return Map<String, dynamic>.from(algorithms[algo] as Map? ??
+        (algo == 'deepinv' ? Map.from(kDeepInvDefaults) : const {}));
+  }
+
+  void _setSharpenAlgorithm(String algo) {
+    final sharpen = _module(_sharpenModuleId);
+    final recipe = _recipe;
+    if (sharpen == null || recipe == null) return;
+    final params = Map<String, dynamic>.from(sharpen.params);
+    params['algorithm'] = algo;
+    final newModules = recipe.modules.map((m) =>
+        m.id == _sharpenModuleId ? m.copyWith(params: params) : m)
+        .toList(growable: false);
+    setState(() {
+      _recipe = recipe.withModules(newModules);
+      // Switching to DeepInv clears the last-applied snapshot so the first
+      // press of Apply is the un-cached first render (Phase 11.G populates
+      // the cache from there).
+      if (algo == 'deepinv') _deepInvLastApplied = null;
+    });
+    _scheduleAutosave();
+    if (algo == 'lapsrn') {
+      // LapSRN renders immediately; DeepInv waits for Apply.
+      _render();
+    }
+  }
+
+  void _setSharpenAlgorithmParam(String algo, String key, Object value) {
+    final sharpen = _module(_sharpenModuleId);
+    final recipe = _recipe;
+    if (sharpen == null || recipe == null) return;
+    final params = Map<String, dynamic>.from(sharpen.params);
+    final algorithms = Map<String, dynamic>.from(
+        params['algorithms'] as Map? ?? const {});
+    final inner = Map<String, dynamic>.from(algorithms[algo] as Map? ??
+        (algo == 'deepinv' ? Map.from(kDeepInvDefaults) : const {}));
+    inner[key] = value;
+    algorithms[algo] = inner;
+    params['algorithms'] = algorithms;
+    final newModules = recipe.modules.map((m) =>
+        m.id == _sharpenModuleId ? m.copyWith(params: params) : m)
+        .toList(growable: false);
+    setState(() => _recipe = recipe.withModules(newModules));
+    _scheduleAutosave();
+    if (algo == 'lapsrn') {
+      _render();
+    }
+    // For DeepInv we deliberately don't re-render — the Apply button is
+    // the user's explicit "I want to run this expensive op" gesture.
+  }
+
+  bool _deepInvHasUnapplied(Map<String, dynamic> current) {
+    final last = _deepInvLastApplied;
+    if (last == null) return true;
+    if (current.length != last.length) return true;
+    for (final k in current.keys) {
+      if (!last.containsKey(k)) return true;
+      if (current[k] != last[k]) return true;
+    }
+    return false;
+  }
+
+  Future<void> _applyDeepInv() async {
+    final sharpen = _module(_sharpenModuleId);
+    if (sharpen == null) return;
+    final current = _sharpenAlgoParams(sharpen, 'deepinv');
+    setState(() => _deepInvLastApplied = Map<String, dynamic>.from(current));
+    await _render();
+  }
+
+  void _cancelRender() {
+    _renderer.cancel();
   }
 
   void _scheduleAutosave() {
@@ -397,7 +534,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _buildCaSection(theme),
+            _buildFilterSection(theme),
             const SizedBox(height: 12),
             _buildDeblurSection(theme),
             const SizedBox(height: 12),
@@ -418,62 +555,48 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     );
   }
 
-  Widget _buildCaSection(ThemeData theme) {
-    final ca = _module(_caModuleId);
+  Widget _buildFilterSection(ThemeData theme) {
+    final filter = _module(_filterModuleId);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Chromatic aberration', style: theme.textTheme.labelLarge),
-        if (ca == null)
+        Text('Filter', style: theme.textTheme.labelLarge),
+        if (filter == null)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(
-              'No CA module in this recipe.',
+              'No filter module in this recipe.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
           )
         else
-          _buildCaControls(theme, ca),
+          _buildFilterControls(theme, filter),
       ],
     );
   }
 
-  Widget _buildCaControls(ThemeData theme, ModuleConfig ca) {
-    final enabled = (ca.params['enabled'] as bool?) ?? false;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildFilterControls(ThemeData theme, ModuleConfig filter) {
+    final mode = (filter.params['mode'] as String?) ?? 'fullRgb';
+    return Row(
       children: [
-        Row(
-          children: [
-            Checkbox(
-              value: enabled,
-              onChanged: (v) => _setModuleParam(
-                _caModuleId, 'enabled', v ?? false),
-            ),
-            Text('Enable radial R/B rescale',
-                style: theme.textTheme.bodyMedium),
+        Text('Mode', style: theme.textTheme.bodyMedium),
+        const SizedBox(width: 16),
+        DropdownButton<String>(
+          value: mode,
+          onChanged: (v) {
+            if (v == null) return;
+            _setModuleParam(_filterModuleId, 'mode', v);
+          },
+          items: const [
+            DropdownMenuItem(value: 'fullRgb', child: Text('Full RGB')),
+            DropdownMenuItem(value: 'red', child: Text('Red')),
+            DropdownMenuItem(value: 'green', child: Text('Green')),
+            DropdownMenuItem(value: 'blue', child: Text('Blue')),
+            DropdownMenuItem(value: 'luminance', child: Text('Luminance')),
           ],
         ),
-        if (enabled) ...[
-          _paramSlider(
-            theme,
-            label: 'Red scale',
-            value: (ca.params['redScale'] as num?)?.toDouble() ?? 0,
-            min: -50,
-            max: 50,
-            onChanged: (v) => _setModuleParam(_caModuleId, 'redScale', v),
-          ),
-          _paramSlider(
-            theme,
-            label: 'Blue scale',
-            value: (ca.params['blueScale'] as num?)?.toDouble() ?? 0,
-            min: -50,
-            max: 50,
-            onChanged: (v) => _setModuleParam(_caModuleId, 'blueScale', v),
-          ),
-        ],
       ],
     );
   }
@@ -551,7 +674,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Sharpen (LapSRN ×2)', style: theme.textTheme.labelLarge),
+        Text('Sharpen', style: theme.textTheme.labelLarge),
         if (sharpen == null)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
@@ -563,22 +686,59 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             ),
           )
         else ...[
-          _paramSlider(
-            theme,
-            label: 'Strength',
-            value: (sharpen.params['strength'] as num?)?.toDouble() ?? 0,
-            min: 0,
-            max: 200,
-            onChanged: (v) => _setModuleParam(_sharpenModuleId, 'strength', v),
-          ),
-          _buildMarginControls(theme, sharpen),
+          _buildAlgorithmPicker(theme, sharpen),
+          const SizedBox(height: 8),
+          if (_sharpenAlgorithm(sharpen) == 'lapsrn')
+            _buildLapsrnControls(theme, sharpen)
+          else
+            _buildDeepInvControls(theme, sharpen),
         ],
       ],
     );
   }
 
-  Widget _buildMarginControls(ThemeData theme, ModuleConfig sharpen) {
-    final marginEnabled = (sharpen.params['marginEnabled'] as bool?) ?? false;
+  Widget _buildAlgorithmPicker(ThemeData theme, ModuleConfig sharpen) {
+    final algo = _sharpenAlgorithm(sharpen);
+    if (!_deepInvAvailable) {
+      // On Android we never offer DeepInv — no picker, no confusion.
+      return const SizedBox.shrink();
+    }
+    return SegmentedButton<String>(
+      segments: const [
+        ButtonSegment(value: 'lapsrn', label: Text('LapSRN')),
+        ButtonSegment(value: 'deepinv', label: Text('DeepInv')),
+      ],
+      selected: {algo},
+      showSelectedIcon: false,
+      onSelectionChanged: (s) {
+        if (s.isEmpty) return;
+        _setSharpenAlgorithm(s.first);
+      },
+    );
+  }
+
+  Widget _buildLapsrnControls(ThemeData theme, ModuleConfig sharpen) {
+    final params = _sharpenAlgoParams(sharpen, 'lapsrn');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _paramSlider(
+          theme,
+          label: 'Strength',
+          value: (params['strength'] as num?)?.toDouble() ?? 0,
+          min: 0,
+          max: 200,
+          onChanged: (v) =>
+              _setSharpenAlgorithmParam('lapsrn', 'strength', v),
+        ),
+        _buildLapsrnMarginControls(theme, params),
+      ],
+    );
+  }
+
+  Widget _buildLapsrnMarginControls(
+      ThemeData theme, Map<String, dynamic> lapsrn) {
+    final marginEnabled = (lapsrn['marginEnabled'] as bool?) ?? false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -586,8 +746,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           children: [
             Checkbox(
               value: marginEnabled,
-              onChanged: (v) => _setModuleParam(
-                _sharpenModuleId, 'marginEnabled', v ?? false),
+              onChanged: (v) => _setSharpenAlgorithmParam(
+                  'lapsrn', 'marginEnabled', v ?? false),
             ),
             Text('Margin (extra strength toward corners)',
                 style: theme.textTheme.bodyMedium),
@@ -597,21 +757,96 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           _paramSlider(
             theme,
             label: 'Margin peak',
-            value: (sharpen.params['marginPeak'] as num?)?.toDouble() ?? 0,
+            value: (lapsrn['marginPeak'] as num?)?.toDouble() ?? 0,
             min: 0,
             max: 200,
-            onChanged: (v) => _setModuleParam(_sharpenModuleId, 'marginPeak', v),
+            onChanged: (v) =>
+                _setSharpenAlgorithmParam('lapsrn', 'marginPeak', v),
           ),
           _paramSlider(
             theme,
             label: 'Falloff',
-            value: (sharpen.params['marginFalloff'] as num?)?.toDouble() ?? 2.0,
+            value: (lapsrn['marginFalloff'] as num?)?.toDouble() ?? 2.0,
             min: 0.5,
             max: 4,
-            onChanged: (v) => _setModuleParam(_sharpenModuleId, 'marginFalloff', v),
+            onChanged: (v) =>
+                _setSharpenAlgorithmParam('lapsrn', 'marginFalloff', v),
           ),
         ],
       ],
+    );
+  }
+
+  Widget _buildDeepInvControls(ThemeData theme, ModuleConfig sharpen) {
+    final params = _sharpenAlgoParams(sharpen, 'deepinv');
+    final kernelSize = (params['kernelSize'] as num?)?.toInt() ?? 33;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _paramSlider(
+          theme,
+          label: 'Iterations',
+          value: (params['iterations'] as num?)?.toDouble() ?? 8,
+          min: 4,
+          max: 30,
+          onChanged: (v) => _setSharpenAlgorithmParam(
+              'deepinv', 'iterations', v.toInt()),
+        ),
+        _paramSlider(
+          theme,
+          label: 'Denoising σ',
+          value: (params['sigma'] as num?)?.toDouble() ?? 0.03,
+          min: 0.005,
+          max: 0.10,
+          onChanged: (v) => _setSharpenAlgorithmParam('deepinv', 'sigma', v),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Text('Kernel size', style: theme.textTheme.bodyMedium),
+            const SizedBox(width: 16),
+            SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 33, label: Text('33')),
+                ButtonSegment(value: 65, label: Text('65')),
+              ],
+              selected: {kernelSize},
+              showSelectedIcon: false,
+              onSelectionChanged: (s) {
+                if (s.isEmpty) return;
+                _setSharpenAlgorithmParam('deepinv', 'kernelSize', s.first);
+              },
+            ),
+          ],
+        ),
+        _paramSlider(
+          theme,
+          label: 'Blend with original',
+          value: (params['blend'] as num?)?.toDouble() ?? 0.8,
+          min: 0.0,
+          max: 1.0,
+          onChanged: (v) => _setSharpenAlgorithmParam('deepinv', 'blend', v),
+        ),
+        const SizedBox(height: 8),
+        _buildDeepInvApplyButton(theme, params),
+      ],
+    );
+  }
+
+  Widget _buildDeepInvApplyButton(
+      ThemeData theme, Map<String, dynamic> currentDeepInv) {
+    if (_rendering) {
+      return ElevatedButton.icon(
+        onPressed: _cancelRender,
+        icon: const Icon(Icons.cancel_outlined),
+        label: const Text('Cancel'),
+      );
+    }
+    final hasUnapplied = _deepInvHasUnapplied(currentDeepInv);
+    return ElevatedButton.icon(
+      onPressed: hasUnapplied ? _applyDeepInv : null,
+      icon: const Icon(Icons.play_arrow),
+      label: const Text('Apply'),
     );
   }
 

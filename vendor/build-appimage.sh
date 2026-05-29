@@ -111,6 +111,22 @@ cp "$JAR" "$APPDIR/usr/lib/petzval-renderer/petzval-renderer.jar"
 # Slim JRE.
 cp -a "$JRE_OUT" "$APPDIR/usr/lib/jre"
 
+# Python sidecar venv (Phase 11.B). Built separately by
+# vendor/build-python-venv.sh; reuse whatever exists in vendor/python-venv/.
+# If the venv is missing we still ship the AppImage so the LapSRN-only
+# path remains usable — the DeepInv algorithm will then fail with a clear
+# "Python sidecar venv not found" error at first use.
+PY_VENV_SRC="$PROJECT_DIR/vendor/python-venv"
+if [ -d "$PY_VENV_SRC" ]; then
+    echo "=== Bundling Python sidecar venv ==="
+    cp -a "$PY_VENV_SRC" "$APPDIR/usr/lib/petzval-python-venv"
+    echo "venv size: $(du -sh "$APPDIR/usr/lib/petzval-python-venv" | cut -f1)"
+else
+    echo "WARN: vendor/python-venv not found — AppImage will ship without"
+    echo "      DeepInv support. Run vendor/build-python-venv.sh first to"
+    echo "      include it."
+fi
+
 # Desktop + icon.
 cp "$PROJECT_DIR/assets/branding/at.sciens.PetzvalStudio.desktop" \
    "$APPDIR/usr/share/applications/"
@@ -132,6 +148,13 @@ HERE="$(dirname "$(readlink -f "${0}")")"
 JAVA="$HERE/usr/lib/jre/bin/java"
 JAR="$HERE/usr/lib/petzval-renderer/petzval-renderer.jar"
 BUNDLE="$HERE/usr/lib/petzval_studio"
+
+# Phase 11.B: surface the bundled Python sidecar venv path so the Java
+# backend can spawn the DeepInv worker against it. Unset means "no Python
+# sidecar available" — the LapSRN path still works regardless.
+if [ -x "$HERE/usr/lib/petzval-python-venv/bin/python3" ]; then
+    export PETZVAL_PYTHON_VENV_ROOT="$HERE/usr/lib/petzval-python-venv"
+fi
 
 LOG="$(mktemp -t petzval-renderer.XXXXXX.log)"
 "$JAVA" -jar "$JAR" --port 0 > "$LOG" 2>&1 &
@@ -173,6 +196,13 @@ chmod +x "$APPDIR/AppRun"
 # on just the Flutter side, then putting it back.
 JRE_STASH="$BUILD_DIR/jre-stash"
 mv "$APPDIR/usr/lib/jre" "$JRE_STASH"
+# The Python venv has the same problem: its .so files use internal RPATH
+# linkage that linuxdeploy would smash by chasing transitive deps.
+PYVENV_STASH=""
+if [ -d "$APPDIR/usr/lib/petzval-python-venv" ]; then
+    PYVENV_STASH="$BUILD_DIR/petzval-python-venv-stash"
+    mv "$APPDIR/usr/lib/petzval-python-venv" "$PYVENV_STASH"
+fi
 
 cd "$BUILD_DIR"
 LD_LIBRARY_PATH="$APPDIR/usr/lib/petzval_studio/lib:${LD_LIBRARY_PATH:-}" \
@@ -184,6 +214,9 @@ NO_STRIP=1 "$LINUXDEPLOY" \
     --icon-file "$APPDIR/usr/share/icons/hicolor/512x512/apps/at.sciens.PetzvalStudio.png"
 
 mv "$JRE_STASH" "$APPDIR/usr/lib/jre"
+if [ -n "$PYVENV_STASH" ]; then
+    mv "$PYVENV_STASH" "$APPDIR/usr/lib/petzval-python-venv"
+fi
 
 # ----- appimagetool -----------------------------------------------------------
 OUT="$DIST_DIR/PetzvalStudio-x86_64.AppImage"
@@ -194,4 +227,7 @@ echo "Built: $OUT"
 ls -lh "$OUT"
 echo
 echo "Breakdown:"
-du -sh "$APPDIR/usr/lib/jre" "$APPDIR/usr/lib/petzval-renderer" "$APPDIR/usr/lib/petzval_studio" 2>/dev/null || true
+du -sh "$APPDIR/usr/lib/jre" \
+       "$APPDIR/usr/lib/petzval-renderer" \
+       "$APPDIR/usr/lib/petzval_studio" \
+       "$APPDIR/usr/lib/petzval-python-venv" 2>/dev/null || true

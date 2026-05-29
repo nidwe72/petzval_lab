@@ -52,6 +52,13 @@ app.*.map.json
 # Downloaded build tools (linuxdeploy / appimagetool / gtk plugin)
 /vendor/tools/
 
+# Phase 11.B Python sidecar venv build artifacts (regenerable via
+# vendor/build-python-venv.sh)
+/vendor/python-venv/
+/vendor/python-venv-*.tar.gz
+/vendor/python-venv-summary.txt
+/vendor/.python-cache/
+
 # Machine-specific Android Gradle config (SDK + Flutter paths)
 /android/local.properties
 /android/.kotlin/
