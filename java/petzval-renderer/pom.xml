@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>at.sciens</groupId>
+    <artifactId>petzval-renderer</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <packaging>jar</packaging>
+
+    <name>Petzval Studio renderer</name>
+    <description>Java backend for Petzval Studio. Same jar runs as Linux sidecar, Web server, and Android in-process backend.</description>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.source>21</maven.compiler.source>
+        <maven.compiler.target>21</maven.compiler.target>
+        <maven.compiler.release>21</maven.compiler.release>
+
+        <javalin.version>6.3.0</javalin.version>
+        <graphql.java.version>22.3</graphql.java.version>
+        <graphql.scalars.version>22.0</graphql.scalars.version>
+        <javacv.version>1.5.10</javacv.version>
+        <jackson.version>2.18.0</jackson.version>
+        <slf4j.version>2.0.16</slf4j.version>
+        <reactive.streams.version>1.0.4</reactive.streams.version>
+    </properties>
+
+    <dependencies>
+        <!-- Embedded HTTP server. Tiny Kotlin/Java framework over Jetty. -->
+        <dependency>
+            <groupId>io.javalin</groupId>
+            <artifactId>javalin</artifactId>
+            <version>${javalin.version}</version>
+        </dependency>
+
+        <!-- GraphQL engine + JSON scalar (used for unstructured module params). -->
+        <dependency>
+            <groupId>com.graphql-java</groupId>
+            <artifactId>graphql-java</artifactId>
+            <version>${graphql.java.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.graphql-java</groupId>
+            <artifactId>graphql-java-extended-scalars</artifactId>
+            <version>${graphql.scalars.version}</version>
+        </dependency>
+
+        <!-- Reactive Streams API — graphql-java's Subscription resolvers return
+             org.reactivestreams.Publisher, which we'll bridge to Javalin's
+             WebSocket sender. -->
+        <dependency>
+            <groupId>org.reactivestreams</groupId>
+            <artifactId>reactive-streams</artifactId>
+            <version>${reactive.streams.version}</version>
+        </dependency>
+
+        <!-- JavaCV core (Java bindings, no native libs in this jar). -->
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>javacv</artifactId>
+            <version>${javacv.version}</version>
+        </dependency>
+
+        <!-- OpenCV Java bindings (no natives). -->
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>opencv</artifactId>
+            <version>4.9.0-${javacv.version}</version>
+        </dependency>
+
+        <!-- OpenCV Linux x86_64 native libraries. We only pull the platform
+             we actually run on; Phase 9 will add android-arm64. The
+             -platform pom would pull every OS × every arch (~700 MB of jar);
+             this narrow form keeps us under 100 MB. -->
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>opencv</artifactId>
+            <version>4.9.0-${javacv.version}</version>
+            <classifier>linux-x86_64</classifier>
+        </dependency>
+
+        <!-- JavaCPP runtime — the framework that loads bytedeco's native libs. -->
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>javacpp</artifactId>
+            <version>${javacv.version}</version>
+            <classifier>linux-x86_64</classifier>
+        </dependency>
+
+        <!-- OpenBLAS native (OpenCV's BLAS dependency on Linux). -->
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>openblas</artifactId>
+            <version>0.3.26-${javacv.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>openblas</artifactId>
+            <version>0.3.26-${javacv.version}</version>
+            <classifier>linux-x86_64</classifier>
+        </dependency>
+
+        <!-- JSON. Jackson is what graphql-java's extended-scalars JSON uses
+             under the hood; we get it transitively but pin explicitly. -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
+        </dependency>
+
+        <!-- Logging. -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+            <version>${slf4j.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-simple</artifactId>
+            <version>${slf4j.version}</version>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>petzval-renderer</finalName>
+
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+                <configuration>
+                    <release>21</release>
+                </configuration>
+            </plugin>
+
+            <!-- Builds the fat jar as an attached artifact with the "fat"
+                 classifier. The plain default-jar (target/petzval-renderer.jar)
+                 stays as the thin jar — used by Android Gradle, which pulls
+                 the heavy deps from Maven Central instead. AppImage uses
+                 target/petzval-renderer-fat.jar. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <version>3.6.0</version>
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals><goal>shade</goal></goals>
+                        <configuration>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <shadedArtifactAttached>true</shadedArtifactAttached>
+                            <shadedClassifierName>fat</shadedClassifierName>
+                            <transformers>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                                    <mainClass>at.sciens.petzval.Main</mainClass>
+                                </transformer>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                            </transformers>
+                            <filters>
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

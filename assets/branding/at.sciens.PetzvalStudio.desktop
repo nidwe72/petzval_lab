@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Petzval Studio
+GenericName=Vintage-Lens Image Processor
+Comment=Personal field and desk tool for vintage-lens photography
+Exec=petzval_studio
+Icon=at.sciens.PetzvalStudio
+Terminal=false
+Categories=Graphics;Photography;
+StartupWMClass=at.sciens.petzval_studio

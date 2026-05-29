@@ -1,0 +1,143 @@
+# Petzval Studio renderer — GraphQL schema, v1.
+#
+# Same schema is served by every deployment mode (Linux sidecar, Web server,
+# Android in-process). The Dart side imports the same client-side typing.
+#
+# Image bytes do NOT cross the GraphQL boundary. Upload is `POST /upload`,
+# result download is `GET /result/{renderId}`. The GraphQL surface is for
+# structured data only — IDs, status, progress events.
+
+scalar JSON
+
+schema {
+  query:        Query
+  mutation:     Mutation
+  subscription: Subscription
+}
+
+type Query {
+  "Renderer version + linked JavaCV/OpenCV versions. Used as a sanity-check probe."
+  petzvalVersion: String!
+
+  "Lists workspaces owned by the given browser session, most-recent-first."
+  workspaces(sessionId: ID!): [Workspace!]!
+
+  "Returns recipe.json for the workspace as a JSON string."
+  workspaceRecipe(sessionId: ID!, id: ID!): String!
+}
+
+type Mutation {
+  """
+  Decode an uploaded JPEG, sRGB-linearise, and hold it as the renderer's
+  working source. `jpegUploadId` is the id returned from POST /upload.
+  """
+  loadSource(jpegUploadId: ID!): LoadSourceResult!
+
+  """
+  Start a render against the currently-loaded source. Returns immediately
+  with a `renderId`; progress + final result are delivered via the
+  `renderEvents` subscription. Cancellation is via `cancel` or by closing
+  the subscription stream.
+  """
+  render(request: RenderRequestInput!): ID!
+
+  "Asks an in-flight render to stop at the next module boundary."
+  cancel(renderId: ID!): Boolean!
+
+  """
+  Create a workspace from a previously-uploaded JPEG. Server writes
+  source.jpg + a default recipe.json + an initial thumbnail.
+  """
+  createWorkspace(sessionId: ID!, jpegUploadId: ID!, sourceFilename: String!): Workspace!
+
+  "Persist a recipe.json update (modifiedAt rewritten on the server)."
+  saveRecipe(sessionId: ID!, id: ID!, recipeJson: String!): Boolean!
+
+  "Regenerate thumbnail.jpg with the given stack (Phase 1: stack ignored, passthrough used)."
+  saveThumbnail(sessionId: ID!, id: ID!, stackJson: String!): Boolean!
+
+  "Removes the workspace folder and all its contents."
+  deleteWorkspace(sessionId: ID!, id: ID!): Boolean!
+
+  """
+  Renders full-resolution with the given stack and writes export.jpg.
+  The result is downloaded via `GET /workspace/{sessionId}/{id}/export.jpg`.
+  """
+  exportWorkspace(sessionId: ID!, id: ID!, stackJson: String!): Boolean!
+}
+
+type Subscription {
+  """
+  Progress + final result for the given render. Server closes the stream
+  after emitting either a `result` or `cancelled` event.
+  """
+  renderEvents(renderId: ID!): RenderEvent!
+}
+
+# ---- Types -------------------------------------------------------------------
+
+type LoadSourceResult {
+  width:  Int!
+  height: Int!
+}
+
+type Workspace {
+  id:             ID!
+  sourceFilename: String!
+  modifiedAt:     String!
+  hasThumbnail:   Boolean!
+}
+
+input RenderRequestInput {
+  "Longest-edge cap for the working buffer. Ignored when fullRes=true."
+  targetLongEdge: Int!
+  "True for the editor's full-res view + final export; false for live preview."
+  fullRes:        Boolean!
+  """
+  Ordered list of modules to apply. Inactive modules are still passed
+  through (the renderer skips them) so the ordering across active and
+  inactive modules is preserved across renders.
+  """
+  modules:        [ModuleInput!]!
+}
+
+input ModuleInput {
+  id:      String!
+  active:  Boolean!
+  """
+  Module-specific parameters. Unstructured JSON because each module
+  defines its own keys.
+  """
+  params:  JSON
+}
+
+# Each subscription emits a sequence of RenderEvent payloads. Exactly one of
+# the optional fields is set per event; `phase` always identifies what
+# stage the event came from.
+type RenderEvent {
+  renderId: ID!
+  phase:    String!
+  done:     Float
+  """
+  Set on the final event when the render succeeded. The actual JPEG bytes
+  are fetched separately via `GET /result/{renderId}`.
+  """
+  result:   RenderResult
+  "Set on the final event when the render failed or was cancelled."
+  error:    String
+  "Coarse classification of `error` for the client."
+  status:   RenderStatus
+}
+
+type RenderResult {
+  width:  Int!
+  height: Int!
+  bytes:  Int!
+}
+
+enum RenderStatus {
+  PROGRESS
+  COMPLETED
+  CANCELLED
+  FAILED
+}

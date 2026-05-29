@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- FileProvider mapping for sharing workspace export files.
+         Phase 9: workspaces live at getExternalFilesDir(null)/PetzvalStudio/
+         (set by MainActivity when constructing WorkspaceService). -->
+    <external-files-path name="petzval" path="PetzvalStudio" />
+</paths>

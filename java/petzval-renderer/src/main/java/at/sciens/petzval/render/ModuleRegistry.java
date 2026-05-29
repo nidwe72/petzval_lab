@@ -1,0 +1,48 @@
+package at.sciens.petzval.render;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.bytedeco.opencv.opencv_core.Mat;
+
+/**
+ * Looks up modules by their slug id.
+ *
+ * <p>Phase 3: registers the canonical v1 module slugs ({@code ca}, {@code deblur},
+ * {@code sharpen}, {@code bw}) but with pass-through implementations. This
+ * lets the editor render recipes that reference the real modules without the
+ * dispatch failing. Phases 4 and 5 replace these registrations with the
+ * actual B&amp;W and Sharpen implementations.
+ */
+public final class ModuleRegistry {
+    private final Map<String, Module> modules = new HashMap<>();
+
+    public ModuleRegistry() {
+        register(new PassthroughModule());
+        register(new CaModule());
+        register(new DeblurModule());
+        register(new SharpenModule());
+        register(new BwModule());
+    }
+
+    public void register(Module m) {
+        modules.put(m.id(), m);
+    }
+
+    public Module get(String id) {
+        return modules.get(id);
+    }
+
+    /** Returns a Module that adopts the given id but delegates to passthrough. */
+    private static Module stubAs(final String id) {
+        final Module delegate = new PassthroughModule();
+        return new Module() {
+            @Override public String id() { return id; }
+            @Override
+            public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel) {
+                return delegate.apply(buf, params, cancel);
+            }
+        };
+    }
+}
