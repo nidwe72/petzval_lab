@@ -127,6 +127,27 @@ else
     echo "      include it."
 fi
 
+# Upscayl native shim + Remacri model (Phase 11.K). The .so is statically
+# linked against ncnn+glslang+SPIRV (built by cpp/petzval_upscayl/CMake)
+# and needs only host libvulkan.so.1 + libc/libstdc++ at runtime. Like
+# the Python venv, ship without it if absent — the LapSRN/DeepInv paths
+# remain usable and Upscayl fails with a clear runtime error.
+UPSCAYL_SO="$PROJECT_DIR/cpp/petzval_upscayl/build/libpetzval_upscayl.so"
+UPSCAYL_MODELS="$PROJECT_DIR/vendor/upscayl/models"
+if [ -f "$UPSCAYL_SO" ] && [ -d "$UPSCAYL_MODELS" ]; then
+    echo "=== Bundling Upscayl native shim + Remacri model ==="
+    mkdir -p "$APPDIR/usr/lib/petzval-upscayl/models"
+    cp "$UPSCAYL_SO" "$APPDIR/usr/lib/petzval-upscayl/libpetzval_upscayl.so"
+    cp "$UPSCAYL_MODELS"/remacri-4x.param \
+       "$UPSCAYL_MODELS"/remacri-4x.bin \
+       "$APPDIR/usr/lib/petzval-upscayl/models/"
+    echo "upscayl size: $(du -sh "$APPDIR/usr/lib/petzval-upscayl" | cut -f1)"
+else
+    echo "WARN: Upscayl artifacts missing — AppImage will ship without"
+    echo "      Upscayl support. Build cpp/petzval_upscayl and run"
+    echo "      vendor/build-upscayl-bundle.sh first to include it."
+fi
+
 # Desktop + icon.
 cp "$PROJECT_DIR/assets/branding/at.sciens.PetzvalStudio.desktop" \
    "$APPDIR/usr/share/applications/"
@@ -154,6 +175,14 @@ BUNDLE="$HERE/usr/lib/petzval_studio"
 # sidecar available" — the LapSRN path still works regardless.
 if [ -x "$HERE/usr/lib/petzval-python-venv/bin/python3" ]; then
     export PETZVAL_PYTHON_VENV_ROOT="$HERE/usr/lib/petzval-python-venv"
+fi
+
+# Phase 11.K: surface the bundled Upscayl native shim + Remacri model.
+# Without the .so the Upscayl algorithm fails with a clear "library
+# unavailable" error; LapSRN/DeepInv stay usable.
+if [ -f "$HERE/usr/lib/petzval-upscayl/libpetzval_upscayl.so" ]; then
+    export PETZVAL_UPSCAYL_LIB="$HERE/usr/lib/petzval-upscayl/libpetzval_upscayl.so"
+    export PETZVAL_UPSCAYL_MODEL_DIR="$HERE/usr/lib/petzval-upscayl/models"
 fi
 
 LOG="$(mktemp -t petzval-renderer.XXXXXX.log)"
@@ -203,6 +232,15 @@ if [ -d "$APPDIR/usr/lib/petzval-python-venv" ]; then
     PYVENV_STASH="$BUILD_DIR/petzval-python-venv-stash"
     mv "$APPDIR/usr/lib/petzval-python-venv" "$PYVENV_STASH"
 fi
+# libpetzval_upscayl.so links libvulkan.so.1 — host-provided. If
+# linuxdeploy saw it, it would copy the build host's libvulkan into the
+# AppImage and the embedded loader would fail to find the user's Vulkan
+# ICDs (Mesa/NVIDIA/AMD). Stash the whole upscayl tree the same way.
+UPSCAYL_STASH=""
+if [ -d "$APPDIR/usr/lib/petzval-upscayl" ]; then
+    UPSCAYL_STASH="$BUILD_DIR/petzval-upscayl-stash"
+    mv "$APPDIR/usr/lib/petzval-upscayl" "$UPSCAYL_STASH"
+fi
 
 cd "$BUILD_DIR"
 LD_LIBRARY_PATH="$APPDIR/usr/lib/petzval_studio/lib:${LD_LIBRARY_PATH:-}" \
@@ -217,6 +255,9 @@ mv "$JRE_STASH" "$APPDIR/usr/lib/jre"
 if [ -n "$PYVENV_STASH" ]; then
     mv "$PYVENV_STASH" "$APPDIR/usr/lib/petzval-python-venv"
 fi
+if [ -n "$UPSCAYL_STASH" ]; then
+    mv "$UPSCAYL_STASH" "$APPDIR/usr/lib/petzval-upscayl"
+fi
 
 # ----- appimagetool -----------------------------------------------------------
 OUT="$DIST_DIR/PetzvalStudio-x86_64.AppImage"
@@ -230,4 +271,5 @@ echo "Breakdown:"
 du -sh "$APPDIR/usr/lib/jre" \
        "$APPDIR/usr/lib/petzval-renderer" \
        "$APPDIR/usr/lib/petzval_studio" \
-       "$APPDIR/usr/lib/petzval-python-venv" 2>/dev/null || true
+       "$APPDIR/usr/lib/petzval-python-venv" \
+       "$APPDIR/usr/lib/petzval-upscayl" 2>/dev/null || true

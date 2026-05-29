@@ -25,6 +25,7 @@ public final class ModuleRegistry {
         register(new SharpenModule());
         register(new BwModule());
         register(new DeepInvModule());
+        register(new UpscaylModule()); // Phase 11.K — third sharpening option.
     }
 
     public void register(Module m) {

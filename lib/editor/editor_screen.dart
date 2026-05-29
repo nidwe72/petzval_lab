@@ -49,6 +49,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   // on workspace open when DeepInv is the active algorithm — that initial
   // press kicks off the cache-populating first render (Phase 11.G).
   Map<String, dynamic>? _deepInvLastApplied;
+  // Same shape as _deepInvLastApplied but tracks the Upscayl-algorithm
+  // sub-state. Apply button is enabled iff the current upscayl sub-state
+  // differs from this snapshot (initial null = enabled on workspace open).
+  Map<String, dynamic>? _upscaylLastApplied;
   // In-flight thumbnail save started by _onWillPop; popped back to the browser
   // so it can await completion before refreshing the workspace tile.
   Future<void>? _pendingThumbnailSave;
@@ -126,6 +130,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             algorithms['lapsrn'] as Map? ?? const {});
         final deepInvParams = Map<String, dynamic>.from(
             algorithms['deepinv'] as Map? ?? Map.from(kDeepInvDefaults));
+        final upscaylParams = Map<String, dynamic>.from(
+            algorithms['upscayl'] as Map? ?? Map.from(kUpscaylDefaults));
         expanded.add({
           'id': 'sharpen',
           'active': m.active && algo == 'lapsrn',
@@ -135,6 +141,11 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           'id': 'deepinv',
           'active': m.active && algo == 'deepinv',
           'params': deepInvParams,
+        });
+        expanded.add({
+          'id': 'upscayl',
+          'active': m.active && algo == 'upscayl',
+          'params': upscaylParams,
         });
       } else {
         expanded.add(m.toJson());
@@ -201,16 +212,31 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   /// Whether DeepInv is offered as an algorithm option. Linux + Web only —
   /// per SPEC §9.2 / §8.2.B the Python sidecar + PyTorch CPU stack is
-  /// excluded from Android.
+  /// excluded from Android. Upscayl has the same availability matrix
+  /// (Linux + Web only) because the ncnn-Vulkan native lib is
+  /// Linux-x86_64-only in v1.
   bool get _deepInvAvailable {
     if (kIsWeb) return true;
     return Platform.isLinux;
   }
 
+  bool get _upscaylAvailable => _deepInvAvailable;
+
+  /// Returns the empty-state defaults for a given algorithm sub-state.
+  /// Used when the recipe's algorithms map is missing an entry.
+  Map<String, dynamic> _defaultsFor(String algo) {
+    if (algo == 'deepinv') return Map.from(kDeepInvDefaults);
+    if (algo == 'upscayl') return Map.from(kUpscaylDefaults);
+    return const {};
+  }
+
   String _sharpenAlgorithm(ModuleConfig sharpen) {
     final stored = sharpen.params['algorithm'] as String?;
-    if (stored == 'lapsrn' || stored == 'deepinv') return stored!;
-    // Default = DeepInv on Linux + Web (per §6.4); fall back to LapSRN on
+    if (stored == 'lapsrn' || stored == 'deepinv' || stored == 'upscayl') {
+      return stored!;
+    }
+    // Default = DeepInv on Linux + Web (per §6.4 until 11.K.H field test
+    // confirms Upscayl is the better default); fall back to LapSRN on
     // platforms where DeepInv isn't available.
     return _deepInvAvailable ? 'deepinv' : 'lapsrn';
   }
@@ -218,8 +244,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   Map<String, dynamic> _sharpenAlgoParams(ModuleConfig sharpen, String algo) {
     final algorithms =
         sharpen.params['algorithms'] as Map<String, dynamic>? ?? const {};
-    return Map<String, dynamic>.from(algorithms[algo] as Map? ??
-        (algo == 'deepinv' ? Map.from(kDeepInvDefaults) : const {}));
+    return Map<String, dynamic>.from(
+        algorithms[algo] as Map? ?? _defaultsFor(algo));
   }
 
   void _setSharpenAlgorithm(String algo) {
@@ -233,14 +259,15 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         .toList(growable: false);
     setState(() {
       _recipe = recipe.withModules(newModules);
-      // Switching to DeepInv clears the last-applied snapshot so the first
-      // press of Apply is the un-cached first render (Phase 11.G populates
-      // the cache from there).
+      // Switching to a gated algorithm clears its last-applied snapshot so
+      // the first press of Apply triggers the un-cached first render
+      // (Phase 11.G's cache then populates from there).
       if (algo == 'deepinv') _deepInvLastApplied = null;
+      if (algo == 'upscayl') _upscaylLastApplied = null;
     });
     _scheduleAutosave();
     if (algo == 'lapsrn') {
-      // LapSRN renders immediately; DeepInv waits for Apply.
+      // LapSRN renders immediately; DeepInv/Upscayl wait for Apply.
       _render();
     }
   }
@@ -252,8 +279,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final params = Map<String, dynamic>.from(sharpen.params);
     final algorithms = Map<String, dynamic>.from(
         params['algorithms'] as Map? ?? const {});
-    final inner = Map<String, dynamic>.from(algorithms[algo] as Map? ??
-        (algo == 'deepinv' ? Map.from(kDeepInvDefaults) : const {}));
+    final inner = Map<String, dynamic>.from(
+        algorithms[algo] as Map? ?? _defaultsFor(algo));
     inner[key] = value;
     algorithms[algo] = inner;
     params['algorithms'] = algorithms;
@@ -265,19 +292,30 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     if (algo == 'lapsrn') {
       _render();
     }
-    // For DeepInv we deliberately don't re-render — the Apply button is
-    // the user's explicit "I want to run this expensive op" gesture.
+    // For DeepInv and Upscayl we deliberately don't re-render — the Apply
+    // button is the user's explicit "I want to run this expensive op"
+    // gesture.
+  }
+
+  bool _mapsEqual(Map<String, dynamic> a, Map<String, dynamic> b) {
+    if (a.length != b.length) return false;
+    for (final k in a.keys) {
+      if (!b.containsKey(k)) return false;
+      if (a[k] != b[k]) return false;
+    }
+    return true;
   }
 
   bool _deepInvHasUnapplied(Map<String, dynamic> current) {
     final last = _deepInvLastApplied;
     if (last == null) return true;
-    if (current.length != last.length) return true;
-    for (final k in current.keys) {
-      if (!last.containsKey(k)) return true;
-      if (current[k] != last[k]) return true;
-    }
-    return false;
+    return !_mapsEqual(current, last);
+  }
+
+  bool _upscaylHasUnapplied(Map<String, dynamic> current) {
+    final last = _upscaylLastApplied;
+    if (last == null) return true;
+    return !_mapsEqual(current, last);
   }
 
   Future<void> _applyDeepInv() async {
@@ -285,6 +323,14 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     if (sharpen == null) return;
     final current = _sharpenAlgoParams(sharpen, 'deepinv');
     setState(() => _deepInvLastApplied = Map<String, dynamic>.from(current));
+    await _render();
+  }
+
+  Future<void> _applyUpscayl() async {
+    final sharpen = _module(_sharpenModuleId);
+    if (sharpen == null) return;
+    final current = _sharpenAlgoParams(sharpen, 'upscayl');
+    setState(() => _upscaylLastApplied = Map<String, dynamic>.from(current));
     await _render();
   }
 
@@ -690,8 +736,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           const SizedBox(height: 8),
           if (_sharpenAlgorithm(sharpen) == 'lapsrn')
             _buildLapsrnControls(theme, sharpen)
+          else if (_sharpenAlgorithm(sharpen) == 'deepinv')
+            _buildDeepInvControls(theme, sharpen)
           else
-            _buildDeepInvControls(theme, sharpen),
+            _buildUpscaylControls(theme, sharpen),
         ],
       ],
     );
@@ -699,14 +747,18 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   Widget _buildAlgorithmPicker(ThemeData theme, ModuleConfig sharpen) {
     final algo = _sharpenAlgorithm(sharpen);
-    if (!_deepInvAvailable) {
-      // On Android we never offer DeepInv — no picker, no confusion.
+    if (!_deepInvAvailable && !_upscaylAvailable) {
+      // On Android we never offer the heavy-tier options — no picker,
+      // no confusion. LapSRN is the only algorithm available there.
       return const SizedBox.shrink();
     }
     return SegmentedButton<String>(
-      segments: const [
-        ButtonSegment(value: 'lapsrn', label: Text('LapSRN')),
-        ButtonSegment(value: 'deepinv', label: Text('DeepInv')),
+      segments: [
+        const ButtonSegment(value: 'lapsrn', label: Text('LapSRN')),
+        if (_deepInvAvailable)
+          const ButtonSegment(value: 'deepinv', label: Text('DeepInv')),
+        if (_upscaylAvailable)
+          const ButtonSegment(value: 'upscayl', label: Text('Upscayl')),
       ],
       selected: {algo},
       showSelectedIcon: false,
@@ -845,6 +897,52 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final hasUnapplied = _deepInvHasUnapplied(currentDeepInv);
     return ElevatedButton.icon(
       onPressed: hasUnapplied ? _applyDeepInv : null,
+      icon: const Icon(Icons.play_arrow),
+      label: const Text('Apply'),
+    );
+  }
+
+  Widget _buildUpscaylControls(ThemeData theme, ModuleConfig sharpen) {
+    final params = _sharpenAlgoParams(sharpen, 'upscayl');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Phase 11.K v1: model is locked to Remacri (4× ESRGAN). The
+        // `model` recipe field exists in the schema for a future picker
+        // but isn't surfaced in the editor yet.
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text('Model: 4xRemacri (ncnn-Vulkan, GPU when available)',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              )),
+        ),
+        _paramSlider(
+          theme,
+          label: 'Blend with original',
+          value: (params['blend'] as num?)?.toDouble() ?? 1.0,
+          min: 0.0,
+          max: 1.0,
+          onChanged: (v) => _setSharpenAlgorithmParam('upscayl', 'blend', v),
+        ),
+        const SizedBox(height: 8),
+        _buildUpscaylApplyButton(theme, params),
+      ],
+    );
+  }
+
+  Widget _buildUpscaylApplyButton(
+      ThemeData theme, Map<String, dynamic> currentUpscayl) {
+    if (_rendering) {
+      return ElevatedButton.icon(
+        onPressed: _cancelRender,
+        icon: const Icon(Icons.cancel_outlined),
+        label: const Text('Cancel'),
+      );
+    }
+    final hasUnapplied = _upscaylHasUnapplied(currentUpscayl);
+    return ElevatedButton.icon(
+      onPressed: hasUnapplied ? _applyUpscayl : null,
       icon: const Icon(Icons.play_arrow),
       label: const Text('Apply'),
     );

@@ -12,9 +12,12 @@ import '../pipeline/types.dart';
 ///   (A monochrome compute path for DeepInv was prototyped in 11.J and
 ///   removed when measurement showed PyTorch CPU's 1-channel DRUNet
 ///   runs ~2.7× slower than 3-channel — see SPEC §9.2 / §11.J notes.)
+/// - v4 (Phase 11.K): Sharpen algorithm picker grows to a third option
+///   (Upscayl / 4xRemacri via ncnn-Vulkan JNI). `algorithms.upscayl`
+///   sub-state added with defaults.
 /// `Recipe.fromMap` migrates older documents on read so workspaces open
 /// unchanged from the user's POV.
-const int kRecipeVersion = 3;
+const int kRecipeVersion = 4;
 
 /// Default DeepInv parameter values, used when migrating a v1 recipe and
 /// when a workspace's deepinv sub-state hasn't been touched yet.
@@ -24,6 +27,15 @@ const Map<String, dynamic> kDeepInvDefaults = {
   'sigma': 0.03,
   'kernelSize': 33,
   'blend': 0.8,
+};
+
+/// Default Upscayl parameter values. `model` is locked to `remacri` in v1
+/// per 🦆 #3; the field is kept in the recipe schema so future model
+/// pickers can be added without another schema bump.
+/// Mirrors SPEC §6.4 / §8.2.C defaults — keep in sync.
+const Map<String, dynamic> kUpscaylDefaults = {
+  'blend': 1.0,
+  'model': 'remacri',
 };
 
 /// Sharpen module id (carries the algorithm picker + both algorithms'
@@ -107,6 +119,25 @@ class Recipe {
           params = <String, dynamic>{
             ...kFilterDefaults,
             ...params,
+          };
+        }
+      }
+
+      // v3 → v4 migration: backfill `algorithms.upscayl` defaults on any
+      // sharpen module that already has the nested-algorithm shape but
+      // doesn't yet know about Upscayl. Existing workspaces keep their
+      // current algorithm choice (LapSRN or DeepInv); they just gain
+      // Upscayl as a freshly-default state should the user pick it.
+      if (id == kSharpenModuleId
+          && params['algorithms'] is Map
+          && loadedVersion < 4) {
+        final algos = Map<String, dynamic>.from(
+            params['algorithms'] as Map);
+        if (!algos.containsKey('upscayl')) {
+          algos['upscayl'] = Map<String, dynamic>.from(kUpscaylDefaults);
+          params = <String, dynamic>{
+            ...params,
+            'algorithms': algos,
           };
         }
       }

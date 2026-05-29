@@ -59,6 +59,14 @@ app.*.map.json
 /vendor/python-venv-summary.txt
 /vendor/.python-cache/
 
+# Phase 11.K Upscayl bundle (regenerable via vendor/build-upscayl-bundle.sh)
+/vendor/upscayl/
+/vendor/upscayl-bundle-summary.txt
+/vendor/.upscayl-cache/
+
+# Phase 11.K C++ build artifacts (regenerable via CMake)
+/cpp/*/build/
+
 # Machine-specific Android Gradle config (SDK + Flutter paths)
 /android/local.properties
 /android/.kotlin/
