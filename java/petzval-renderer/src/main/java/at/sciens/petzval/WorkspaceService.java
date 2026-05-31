@@ -158,15 +158,16 @@ public final class WorkspaceService {
         String nowIso = now.toString();
         recipe.put("createdAt", nowIso);
         recipe.put("modifiedAt", nowIso);
-        // SPEC §5.2: modules stay in the pipeline; per-module params control
-        // whether they actually do anything. CA/Deblur have an explicit
-        // `enabled` boolean checked inside the module; Sharpen uses strength=0
-        // as its bypass; BW is always-on. All four are recipe-active.
+        // SPEC §6.2.1: every module ships powered OFF; a freshly opened image
+        // is shown untouched and the user powers on what they want. The module
+        // `active` flag is the single enable axis (the per-module internal
+        // `enabled`/strength bypasses still exist but are no longer how the
+        // user disables a module).
         recipe.set("modules", json.createArrayNode()
-                .add(moduleNode("ca", true))
-                .add(moduleNode("deblur", true))
-                .add(moduleNode("sharpen", true))
-                .add(moduleNode("bw", true)));
+                .add(moduleNode("ca", false))
+                .add(moduleNode("deblur", false))
+                .add(moduleNode("sharpen", false))
+                .add(moduleNode("bw", false)));
         Files.write(dir.resolve("recipe.json"), json.writeValueAsBytes(recipe));
 
         // Best-effort initial thumbnail.

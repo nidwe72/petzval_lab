@@ -82,22 +82,11 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   Future<void> _open() async {
     try {
       final recipeJson = await _repo.open(widget.workspaceId);
-      var recipe = Recipe.decode(recipeJson);
-      // Migrate the active-flag semantics for workspaces created under the
-      // old defaults: SPEC §5.2 keeps modules in the pipeline and lets
-      // their internal params control behaviour, so all four v1 modules
-      // should be recipe-active. Old recipes had CA/Deblur/Sharpen as
-      // active=false which caused Sharpen's Strength slider to do nothing.
-      recipe = recipe.withModules(recipe.modules.map((m) {
-        // Pre-v3 workspaces named the module `ca`; Recipe.fromMap has
-        // already migrated it to `filter` by this point. Either id works
-        // as a defensive check.
-        if (!m.active && (m.id == 'filter' || m.id == 'ca'
-            || m.id == 'deblur' || m.id == 'sharpen')) {
-          return m.copyWith(active: true);
-        }
-        return m;
-      }).toList(growable: false));
+      // SPEC §6.2.1: the per-module power switch (`active`) is now the single
+      // enable axis, so the recipe's saved `active` flags are honoured as-is —
+      // the old open-time "force every module active" fix-up is gone (it would
+      // make the switch unable to turn anything off).
+      final recipe = Recipe.decode(recipeJson);
       // All platforms (Linux, Web, Android Phase 9) explicitly push the
       // source into the renderer here. The Android `openWorkspace`
       // MethodChannel handler from the pre-Phase-9 design no longer exists.
@@ -116,45 +105,12 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   Map<String, dynamic> _renderRequest(Recipe recipe, {required bool fullRes}) {
-    // The recipe stores Sharpening as a single module with an algorithm
-    // picker + nested per-algorithm sub-state. The wire format wants one
-    // entry per backend module ("sharpen" for LapSRN, "deepinv" for
-    // DeepInv); we emit both with the active flag set per the picker.
-    final expanded = <Map<String, dynamic>>[];
-    for (final m in recipe.modules) {
-      if (m.id == _sharpenModuleId) {
-        final algo = (m.params['algorithm'] as String?) ?? 'deepinv';
-        final algorithms =
-            m.params['algorithms'] as Map<String, dynamic>? ?? const {};
-        final lapsrnParams = Map<String, dynamic>.from(
-            algorithms['lapsrn'] as Map? ?? const {});
-        final deepInvParams = Map<String, dynamic>.from(
-            algorithms['deepinv'] as Map? ?? Map.from(kDeepInvDefaults));
-        final upscaylParams = Map<String, dynamic>.from(
-            algorithms['upscayl'] as Map? ?? Map.from(kUpscaylDefaults));
-        expanded.add({
-          'id': 'sharpen',
-          'active': m.active && algo == 'lapsrn',
-          'params': lapsrnParams,
-        });
-        expanded.add({
-          'id': 'deepinv',
-          'active': m.active && algo == 'deepinv',
-          'params': deepInvParams,
-        });
-        expanded.add({
-          'id': 'upscayl',
-          'active': m.active && algo == 'upscayl',
-          'params': upscaylParams,
-        });
-      } else {
-        expanded.add(m.toJson());
-      }
-    }
+    // Shared expansion (sharpen algorithm picker → per-algorithm backend rows,
+    // deblur enable-gate forcing) so preview / full-res / export all agree.
     return {
       'targetLongEdge': _previewLongEdge,
       'fullRes': fullRes,
-      'modules': expanded,
+      'modules': expandModulesForBackend(recipe.modules),
     };
   }
 
@@ -208,6 +164,28 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     _scheduleAutosave();
   }
 
+  /// §6.2.1: flips a module's power switch. Re-renders so the preview reflects
+  /// the change — except when powering *on* a heavy-tier Sharpen algorithm
+  /// (DeepInv/Upscayl), which stays Apply-gated. Powering such a module *off*
+  /// still re-renders (cheap: the renderer just skips it).
+  void _setModuleActive(String moduleId, bool active) {
+    final recipe = _recipe;
+    if (recipe == null) return;
+    final newModules = recipe.modules
+        .map((m) => m.id == moduleId ? m.copyWith(active: active) : m)
+        .toList(growable: false);
+    setState(() => _recipe = recipe.withModules(newModules));
+    _scheduleAutosave();
+
+    var skipRender = false;
+    if (active && moduleId == _sharpenModuleId) {
+      final algo = _sharpenAlgorithm(
+          newModules.firstWhere((m) => m.id == _sharpenModuleId));
+      skipRender = algo == 'deepinv' || algo == 'upscayl';
+    }
+    if (!skipRender) _render();
+  }
+
   // ---- Sharpen v2 helpers (algorithm picker + per-algorithm sub-state) ----
 
   /// Whether DeepInv is offered as an algorithm option. Linux + Web only —
@@ -225,6 +203,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   /// Returns the empty-state defaults for a given algorithm sub-state.
   /// Used when the recipe's algorithms map is missing an entry.
   Map<String, dynamic> _defaultsFor(String algo) {
+    if (algo == 'usm') return Map.from(kUsmDefaults);
     if (algo == 'deepinv') return Map.from(kDeepInvDefaults);
     if (algo == 'upscayl') return Map.from(kUpscaylDefaults);
     return const {};
@@ -232,13 +211,13 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   String _sharpenAlgorithm(ModuleConfig sharpen) {
     final stored = sharpen.params['algorithm'] as String?;
-    if (stored == 'lapsrn' || stored == 'deepinv' || stored == 'upscayl') {
+    if (stored == 'usm' || stored == 'lapsrn'
+        || stored == 'deepinv' || stored == 'upscayl') {
       return stored!;
     }
-    // Default = DeepInv on Linux + Web (per §6.4 until 11.K.H field test
-    // confirms Upscayl is the better default); fall back to LapSRN on
-    // platforms where DeepInv isn't available.
-    return _deepInvAvailable ? 'deepinv' : 'lapsrn';
+    // §8.2.D: Unsharp Mask is the new-workspace default (light tier — always
+    // available, including Android).
+    return 'usm';
   }
 
   Map<String, dynamic> _sharpenAlgoParams(ModuleConfig sharpen, String algo) {
@@ -266,8 +245,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       if (algo == 'upscayl') _upscaylLastApplied = null;
     });
     _scheduleAutosave();
-    if (algo == 'lapsrn') {
-      // LapSRN renders immediately; DeepInv/Upscayl wait for Apply.
+    if (algo == 'usm' || algo == 'lapsrn') {
+      // USM + LapSRN are light-tier and render immediately; DeepInv/Upscayl
+      // wait for Apply.
       _render();
     }
   }
@@ -289,7 +269,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         .toList(growable: false);
     setState(() => _recipe = recipe.withModules(newModules));
     _scheduleAutosave();
-    if (algo == 'lapsrn') {
+    if (algo == 'usm' || algo == 'lapsrn') {
       _render();
     }
     // For DeepInv and Upscayl we deliberately don't re-render — the Apply
@@ -601,24 +581,44 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     );
   }
 
+  /// §6.2.1 — darktable-style module header: a clickable power dot (lit =
+  /// powered on, dim = off) followed by the module title. Clicking the dot
+  /// toggles the module's `active` flag. The module's controls are shown only
+  /// when it is powered on.
+  Widget _buildModuleHeader(ThemeData theme, String title, ModuleConfig? m) {
+    final active = m?.active ?? false;
+    return Row(
+      children: [
+        IconButton(
+          tooltip: m == null ? null : (active ? 'Disable $title' : 'Enable $title'),
+          iconSize: 14,
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.only(right: 8),
+          constraints: const BoxConstraints(),
+          icon: Icon(
+            Icons.circle,
+            size: 14,
+            color: active ? theme.colorScheme.primary : theme.disabledColor,
+          ),
+          onPressed: m == null ? null : () => _setModuleActive(m.id, !active),
+        ),
+        Text(
+          title,
+          style: theme.textTheme.labelLarge?.copyWith(
+            color: active ? null : theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildFilterSection(ThemeData theme) {
     final filter = _module(_filterModuleId);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Filter', style: theme.textTheme.labelLarge),
-        if (filter == null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              'No filter module in this recipe.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          )
-        else
-          _buildFilterControls(theme, filter),
+        _buildModuleHeader(theme, 'Filter', filter),
+        if (filter != null && filter.active) _buildFilterControls(theme, filter),
       ],
     );
   }
@@ -652,65 +652,47 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Deblur (Richardson-Lucy)', style: theme.textTheme.labelLarge),
-        if (deblur == null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              'No deblur module in this recipe.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          )
-        else
-          _buildDeblurControls(theme, deblur),
+        _buildModuleHeader(theme, 'Deblur (Richardson-Lucy)', deblur),
+        if (deblur != null && deblur.active) _buildDeblurControls(theme, deblur),
       ],
     );
   }
 
+  /// §6.2.1: the power switch is the enable axis now — the old "Enable radial
+  /// Gaussian deconvolution" checkbox is gone. The σ sliders still self-bypass
+  /// at 0, and `_renderRequest` forces the backend `enabled` flag on whenever
+  /// the module is powered on.
   Widget _buildDeblurControls(ThemeData theme, ModuleConfig deblur) {
-    final enabled = (deblur.params['enabled'] as bool?) ?? false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Checkbox(
-              value: enabled,
-              onChanged: (v) => _setModuleParam(
-                _deblurModuleId, 'enabled', v ?? false),
-            ),
-            Text('Enable radial Gaussian deconvolution',
-                style: theme.textTheme.bodyMedium),
-          ],
+        _paramSlider(
+          theme,
+          label: 'σ centre',
+          value: (deblur.params['sigmaCenter'] as num?)?.toDouble() ?? 0,
+          min: 0,
+          max: 5,
+          decimals: 1,
+          onChanged: (v) => _setModuleParam(_deblurModuleId, 'sigmaCenter', v),
         ),
-        if (enabled) ...[
-          _paramSlider(
-            theme,
-            label: 'σ centre',
-            value: (deblur.params['sigmaCenter'] as num?)?.toDouble() ?? 0,
-            min: 0,
-            max: 5,
-            onChanged: (v) => _setModuleParam(_deblurModuleId, 'sigmaCenter', v),
-          ),
-          _paramSlider(
-            theme,
-            label: 'σ corner',
-            value: (deblur.params['sigmaCorner'] as num?)?.toDouble() ?? 0,
-            min: 0,
-            max: 10,
-            onChanged: (v) => _setModuleParam(_deblurModuleId, 'sigmaCorner', v),
-          ),
-          _paramSlider(
-            theme,
-            label: 'Falloff',
-            value: (deblur.params['falloff'] as num?)?.toDouble() ?? 2.0,
-            min: 0.5,
-            max: 4,
-            onChanged: (v) => _setModuleParam(_deblurModuleId, 'falloff', v),
-          ),
-        ],
+        _paramSlider(
+          theme,
+          label: 'σ corner',
+          value: (deblur.params['sigmaCorner'] as num?)?.toDouble() ?? 0,
+          min: 0,
+          max: 10,
+          decimals: 1,
+          onChanged: (v) => _setModuleParam(_deblurModuleId, 'sigmaCorner', v),
+        ),
+        _paramSlider(
+          theme,
+          label: 'Falloff',
+          value: (deblur.params['falloff'] as num?)?.toDouble() ?? 2.0,
+          min: 0.5,
+          max: 4,
+          decimals: 1,
+          onChanged: (v) => _setModuleParam(_deblurModuleId, 'falloff', v),
+        ),
       ],
     );
   }
@@ -720,21 +702,13 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Sharpen', style: theme.textTheme.labelLarge),
-        if (sharpen == null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              'No sharpen module in this recipe.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          )
-        else ...[
+        _buildModuleHeader(theme, 'Sharpen', sharpen),
+        if (sharpen != null && sharpen.active) ...[
           _buildAlgorithmPicker(theme, sharpen),
           const SizedBox(height: 8),
-          if (_sharpenAlgorithm(sharpen) == 'lapsrn')
+          if (_sharpenAlgorithm(sharpen) == 'usm')
+            _buildUsmControls(theme, sharpen)
+          else if (_sharpenAlgorithm(sharpen) == 'lapsrn')
             _buildLapsrnControls(theme, sharpen)
           else if (_sharpenAlgorithm(sharpen) == 'deepinv')
             _buildDeepInvControls(theme, sharpen)
@@ -747,13 +721,11 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   Widget _buildAlgorithmPicker(ThemeData theme, ModuleConfig sharpen) {
     final algo = _sharpenAlgorithm(sharpen);
-    if (!_deepInvAvailable && !_upscaylAvailable) {
-      // On Android we never offer the heavy-tier options — no picker,
-      // no confusion. LapSRN is the only algorithm available there.
-      return const SizedBox.shrink();
-    }
+    // USM + LapSRN are light tier (always offered, incl. Android); DeepInv +
+    // Upscayl are heavy tier (Linux + Web only).
     return SegmentedButton<String>(
       segments: [
+        const ButtonSegment(value: 'usm', label: Text('USM')),
         const ButtonSegment(value: 'lapsrn', label: Text('LapSRN')),
         if (_deepInvAvailable)
           const ButtonSegment(value: 'deepinv', label: Text('DeepInv')),
@@ -766,6 +738,44 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         if (s.isEmpty) return;
         _setSharpenAlgorithm(s.first);
       },
+    );
+  }
+
+  /// §8.2.D — darktable-`sharpen` clone. Three sliders, auto-rendering; no
+  /// Margin section (USM is a uniform global pass).
+  Widget _buildUsmControls(ThemeData theme, ModuleConfig sharpen) {
+    final params = _sharpenAlgoParams(sharpen, 'usm');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _paramSlider(
+          theme,
+          label: 'Radius',
+          value: (params['radius'] as num?)?.toDouble() ?? 2.0,
+          min: 0,
+          max: 8,
+          decimals: 1,
+          onChanged: (v) => _setSharpenAlgorithmParam('usm', 'radius', v),
+        ),
+        _paramSlider(
+          theme,
+          label: 'Amount',
+          value: (params['amount'] as num?)?.toDouble() ?? 0.5,
+          min: 0,
+          max: 2,
+          decimals: 2,
+          onChanged: (v) => _setSharpenAlgorithmParam('usm', 'amount', v),
+        ),
+        _paramSlider(
+          theme,
+          label: 'Threshold',
+          value: (params['threshold'] as num?)?.toDouble() ?? 0.5,
+          min: 0,
+          max: 100,
+          decimals: 1,
+          onChanged: (v) => _setSharpenAlgorithmParam('usm', 'threshold', v),
+        ),
+      ],
     );
   }
 
@@ -953,18 +963,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('B&W', style: theme.textTheme.labelLarge),
-        if (bw == null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              'No B&W module in this recipe.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          )
-        else ...[
+        _buildModuleHeader(theme, 'B&W', bw),
+        if (bw != null && bw.active) ...[
           _paramSlider(
             theme,
             label: 'Brightness',
@@ -993,7 +993,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     required double min,
     required double max,
     required ValueChanged<double> onChanged,
+    int decimals = 0,
   }) {
+    final shown = value.clamp(min, max);
     return Row(
       children: [
         SizedBox(
@@ -1002,17 +1004,17 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         ),
         Expanded(
           child: Slider(
-            value: value,
+            value: shown,
             min: min,
             max: max,
-            label: value.toStringAsFixed(0),
+            label: shown.toStringAsFixed(decimals),
             onChanged: onChanged,
           ),
         ),
         SizedBox(
           width: 40,
           child: Text(
-            value.toStringAsFixed(0),
+            shown.toStringAsFixed(decimals),
             textAlign: TextAlign.right,
             style: theme.textTheme.bodyMedium,
           ),

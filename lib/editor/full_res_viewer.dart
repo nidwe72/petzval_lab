@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../pipeline/renderer.dart';
 import '../pipeline/types.dart';
+import '../workspace/recipe.dart';
 
 /// Full-resolution viewer with pinch/double-tap zoom and pan.
 ///
@@ -45,7 +46,9 @@ class _FullResViewerState extends State<FullResViewer> {
       final result = await _renderer.render({
         'targetLongEdge': 0, // ignored when fullRes is true
         'fullRes': true,
-        'modules': widget.state.modules.map((m) => m.toJson()).toList(),
+        // Same expansion as the editor preview so the picked Sharpen algorithm
+        // (USM/LapSRN/DeepInv/Upscayl) actually applies at full resolution.
+        'modules': expandModulesForBackend(widget.state.modules),
       });
       if (!mounted) return;
       if (result.ok && result.bytes != null) {

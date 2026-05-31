@@ -15,9 +15,22 @@ import '../pipeline/types.dart';
 /// - v4 (Phase 11.K): Sharpen algorithm picker grows to a third option
 ///   (Upscayl / 4xRemacri via ncnn-Vulkan JNI). `algorithms.upscayl`
 ///   sub-state added with defaults.
+/// - v5 (USM, §8.2.D): Sharpen picker gains a fourth option — Unsharp Mask,
+///   a faithful darktable-`sharpen` clone — which becomes the new-workspace
+///   default. `algorithms.usm` sub-state added with defaults; existing
+///   recipes keep whatever algorithm they already chose.
 /// `Recipe.fromMap` migrates older documents on read so workspaces open
 /// unchanged from the user's POV.
-const int kRecipeVersion = 4;
+const int kRecipeVersion = 5;
+
+/// Default Unsharp Mask parameter values (§8.2.D). Mirrors darktable's
+/// `sharpen` defaults; radius is a Gaussian σ in source-native pixels.
+/// Mirrors SPEC §6.4 / §8.2.D — keep in sync.
+const Map<String, dynamic> kUsmDefaults = {
+  'radius': 2.0,
+  'amount': 0.5,
+  'threshold': 0.5,
+};
 
 /// Default DeepInv parameter values, used when migrating a v1 recipe and
 /// when a workspace's deepinv sub-state hasn't been touched yet.
@@ -101,9 +114,14 @@ class Recipe {
           && !params.containsKey('algorithm')
           && loadedVersion < 2) {
         final lapsrnFlat = Map<String, dynamic>.from(params);
+        // A genuinely-old v1 recipe that already carried flat LapSRN params
+        // (strength/margin…) keeps LapSRN as its intent; a freshly-created
+        // recipe (empty params) takes USM, the §8.2.D new-workspace default.
+        final isFresh = lapsrnFlat.isEmpty;
         params = <String, dynamic>{
-          'algorithm': 'lapsrn', // preserve prior intent
+          'algorithm': isFresh ? 'usm' : 'lapsrn',
           'algorithms': <String, dynamic>{
+            'usm': Map<String, dynamic>.from(kUsmDefaults),
             'lapsrn': lapsrnFlat,
             'deepinv': Map<String, dynamic>.from(kDeepInvDefaults),
           },
@@ -135,6 +153,25 @@ class Recipe {
             params['algorithms'] as Map);
         if (!algos.containsKey('upscayl')) {
           algos['upscayl'] = Map<String, dynamic>.from(kUpscaylDefaults);
+          params = <String, dynamic>{
+            ...params,
+            'algorithms': algos,
+          };
+        }
+      }
+
+      // v4 → v5 migration: backfill `algorithms.usm` defaults on any sharpen
+      // module with the nested-algorithm shape. Existing workspaces keep their
+      // current `algorithm` choice (only fresh recipes default to USM, via the
+      // v1 → v2 branch above); they just gain USM as a freshly-default state
+      // should the user pick it.
+      if (id == kSharpenModuleId
+          && params['algorithms'] is Map
+          && loadedVersion < 5) {
+        final algos = Map<String, dynamic>.from(
+            params['algorithms'] as Map);
+        if (!algos.containsKey('usm')) {
+          algos['usm'] = Map<String, dynamic>.from(kUsmDefaults);
           params = <String, dynamic>{
             ...params,
             'algorithms': algos,
@@ -176,4 +213,64 @@ class Recipe {
         modifiedAt: modifiedAt,
         modules: next,
       );
+}
+
+/// Deblur module id. Centralised so the render-expansion helper and the
+/// editor agree.
+const String kDeblurModuleId = 'deblur';
+
+/// Expands a recipe's module list into the flat wire form the backend renderer
+/// consumes. Used by **every** render path (editor preview, full-resolution
+/// view, and export) so the picked Sharpen algorithm applies consistently —
+/// not just in the interactive preview.
+///
+/// Two translations happen here:
+/// * The single `sharpen` algorithm-picker module becomes one backend row per
+///   algorithm (`usm`, `sharpen`=LapSRN, `deepinv`, `upscayl`); only the
+///   selected one is active, and only when the Sharpen module is powered on.
+/// * `deblur` gets its internal `enabled` gate forced on whenever the module
+///   is powered on (§6.2.1 — the power switch is the single enable axis; the σ
+///   sliders still self-bypass at 0).
+///
+/// All other modules pass through unchanged.
+List<Map<String, dynamic>> expandModulesForBackend(List<ModuleConfig> modules) {
+  final out = <Map<String, dynamic>>[];
+  for (final m in modules) {
+    if (m.id == kSharpenModuleId) {
+      final algo = (m.params['algorithm'] as String?) ?? 'usm';
+      final algorithms =
+          m.params['algorithms'] as Map<String, dynamic>? ?? const {};
+      Map<String, dynamic> sub(String key, Map<String, dynamic> dflt) =>
+          Map<String, dynamic>.from(algorithms[key] as Map? ?? dflt);
+      out.add({
+        'id': 'usm',
+        'active': m.active && algo == 'usm',
+        'params': sub('usm', Map.from(kUsmDefaults)),
+      });
+      out.add({
+        'id': 'sharpen',
+        'active': m.active && algo == 'lapsrn',
+        'params': sub('lapsrn', const {}),
+      });
+      out.add({
+        'id': 'deepinv',
+        'active': m.active && algo == 'deepinv',
+        'params': sub('deepinv', Map.from(kDeepInvDefaults)),
+      });
+      out.add({
+        'id': 'upscayl',
+        'active': m.active && algo == 'upscayl',
+        'params': sub('upscayl', Map.from(kUpscaylDefaults)),
+      });
+    } else if (m.id == kDeblurModuleId) {
+      out.add({
+        'id': m.id,
+        'active': m.active,
+        'params': {...m.params, 'enabled': true},
+      });
+    } else {
+      out.add(m.toJson());
+    }
+  }
+  return out;
 }

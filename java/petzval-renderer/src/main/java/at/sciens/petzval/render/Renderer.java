@@ -6,6 +6,7 @@ import org.bytedeco.opencv.opencv_core.Size;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -97,6 +98,7 @@ public final class Renderer {
             try {
 
                 // Module dispatch.
+                final int srcLong = Math.max(src.cols(), src.rows());
                 for (ModuleSpec spec : req.modules) {
                     if (cancel.get()) return RenderResult.cancelled();
                     if (!spec.active) continue;
@@ -104,7 +106,18 @@ public final class Renderer {
                     if (mod == null) {
                         return RenderResult.failed("unknown module: " + spec.id);
                     }
-                    Mat next = mod.apply(working, spec.params, cancel);
+                    // §8.2.D: hand the USM module the working-buffer scale so it
+                    // can express its radius in source-native pixels (preview
+                    // predicts export). Other modules ignore the extra key.
+                    Map<String, Object> params = spec.params;
+                    if ("usm".equals(spec.id)) {
+                        double pipelineScale = srcLong > 0
+                                ? (double) Math.max(working.cols(), working.rows()) / srcLong
+                                : 1.0;
+                        params = new HashMap<>(spec.params);
+                        params.put("pipelineScale", pipelineScale);
+                    }
+                    Mat next = mod.apply(working, params, cancel);
                     if (next != working) {
                         working.release();
                         working = next;

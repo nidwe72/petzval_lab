@@ -23,6 +23,7 @@ public final class ModuleRegistry {
         register(new FilterModule()); // Phase 11.J — successor of CaModule.
         register(new DeblurModule());
         register(new SharpenModule());
+        register(new UsmModule()); // §8.2.D — default Sharpen picker algorithm.
         register(new BwModule());
         register(new DeepInvModule());
         register(new UpscaylModule()); // Phase 11.K — third sharpening option.

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../pipeline/renderer.dart';
+import 'recipe.dart';
 import 'workspace_impl.dart';
 import 'workspace_repo.dart' show PickedJpeg;
 import 'workspace_summary.dart';
@@ -99,15 +100,14 @@ class LinuxWorkspaceImpl implements WorkspaceImpl {
       'sourceFilename': sourceFilename,
       'createdAt': nowIso,
       'modifiedAt': nowIso,
-      // SPEC §5.2: modules stay in the pipeline; per-module params control
-      // whether they actually do anything. CA/Deblur have an explicit
-      // `enabled` boolean checked inside the module; Sharpen uses strength=0
-      // as its bypass; BW is always-on. All four are recipe-active.
+      // SPEC §6.2.1: every module ships powered OFF; a freshly opened image is
+      // shown untouched and the user powers on what they want. The `active`
+      // flag is the single enable axis from here on.
       'modules': <Map<String, dynamic>>[
-        {'id': 'ca', 'active': true, 'params': <String, dynamic>{}},
-        {'id': 'deblur', 'active': true, 'params': <String, dynamic>{}},
-        {'id': 'sharpen', 'active': true, 'params': <String, dynamic>{}},
-        {'id': 'bw', 'active': true, 'params': <String, dynamic>{}},
+        {'id': 'ca', 'active': false, 'params': <String, dynamic>{}},
+        {'id': 'deblur', 'active': false, 'params': <String, dynamic>{}},
+        {'id': 'sharpen', 'active': false, 'params': <String, dynamic>{}},
+        {'id': 'bw', 'active': false, 'params': <String, dynamic>{}},
       ],
     };
     await File('${dir.path}/recipe.json')
@@ -304,8 +304,10 @@ class LinuxWorkspaceImpl implements WorkspaceImpl {
       throw StateError('exportWorkspace: source.jpg missing for $id');
     }
     final sourceBytes = await sourceFile.readAsBytes();
-    final stack = jsonDecode(stackJson) as Map<String, dynamic>;
-    final modules = (stack['modules'] as List?) ?? const [];
+    // Expand the algorithm-picker recipe the same way the editor preview does,
+    // so the exported JPEG reflects the picked Sharpen algorithm (USM etc.)
+    // rather than rendering the nested `sharpen` module as a no-op.
+    final modules = expandModulesForBackend(Recipe.decode(stackJson).modules);
 
     final r = Renderer.create();
     Uint8List jpegBytes;

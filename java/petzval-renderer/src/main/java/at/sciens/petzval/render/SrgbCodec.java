@@ -134,5 +134,88 @@ public final class SrgbCodec {
         return out;
     }
 
+    // ---- Float sRGB converters (for the Lab-space USM, §8.2.D) ---------------
+
+    /**
+     * Linear-light CV_32FC3 → sRGB-encoded CV_32FC3 in [0, 1], same channel
+     * order. Unlike {@link #linearFloatToSrgbU8} this keeps full float
+     * precision (no 8-bit quantisation) and uses the exact piecewise sRGB
+     * transfer curve, so {@code srgbFloatToLinearFloat(linearFloatToSrgbFloat(x))}
+     * round-trips to the identity. Used by {@code UsmModule} before the
+     * RGB→Lab conversion so the unsharp mask operates on a true display-referred
+     * L channel (darktable parity).
+     */
+    public static Mat linearFloatToSrgbFloat(Mat linearFloat) {
+        Mat x = clamp01(linearFloat);
+        // high branch: 1.055·x^(1/2.4) − 0.055
+        Mat high = new Mat();
+        opencv_core.pow(x, 1.0 / 2.4, high);
+        Mat highAff = new Mat();
+        high.convertTo(highAff, -1, 1.055, -0.055);
+        high.release();
+        // low branch: 12.92·x  (base buffer; high overwrites where x > breakpoint)
+        Mat out = new Mat();
+        x.convertTo(out, -1, 12.92, 0.0);
+        Mat bp = new Mat(x.size(), x.type(),
+                new Scalar(0.0031308, 0.0031308, 0.0031308, 0.0031308));
+        Mat mask = new Mat();
+        opencv_core.compare(x, bp, mask, opencv_core.CMP_GT);
+        bp.release();
+        x.release();
+        highAff.copyTo(out, mask);
+        highAff.release();
+        mask.release();
+        Mat clamped = clamp01(out);
+        out.release();
+        return clamped;
+    }
+
+    /**
+     * Inverse of {@link #linearFloatToSrgbFloat}: sRGB-encoded CV_32FC3 in
+     * [0, 1] → linear-light CV_32FC3, same channel order.
+     */
+    public static Mat srgbFloatToLinearFloat(Mat srgbFloat) {
+        Mat x = clamp01(srgbFloat);
+        // high branch: ((x + 0.055) / 1.055)^2.4
+        Mat shifted = new Mat();
+        x.convertTo(shifted, -1, 1.0 / 1.055, 0.055 / 1.055);
+        Mat high = new Mat();
+        opencv_core.pow(shifted, 2.4, high);
+        shifted.release();
+        // low branch: x / 12.92
+        Mat out = new Mat();
+        x.convertTo(out, -1, 1.0 / 12.92, 0.0);
+        Mat bp = new Mat(x.size(), x.type(),
+                new Scalar(0.04045, 0.04045, 0.04045, 0.04045));
+        Mat mask = new Mat();
+        opencv_core.compare(x, bp, mask, opencv_core.CMP_GT);
+        bp.release();
+        x.release();
+        high.copyTo(out, mask);
+        high.release();
+        mask.release();
+        return out;
+    }
+
+    /**
+     * Clamp every element of a float Mat to [0, 1] (returns a new Mat).
+     *
+     * <p>The bound Mats are filled with an all-channels {@link Scalar} — a
+     * single-argument {@code new Scalar(1.0)} only sets the first channel (the
+     * rest default to 0), which would zero G and B on a 3-channel image.
+     */
+    private static Mat clamp01(Mat m) {
+        Mat lo = new Mat(m.size(), m.type(), new Scalar(0.0, 0.0, 0.0, 0.0));
+        Mat a = new Mat();
+        opencv_core.max(m, lo, a);
+        lo.release();
+        Mat hi = new Mat(m.size(), m.type(), new Scalar(1.0, 1.0, 1.0, 1.0));
+        Mat b = new Mat();
+        opencv_core.min(a, hi, b);
+        a.release();
+        hi.release();
+        return b;
+    }
+
     private SrgbCodec() {}
 }
