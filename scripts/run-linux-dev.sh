@@ -23,7 +23,10 @@ for a in "$@"; do
     [ "$a" = "--release" ] && FLAVOUR="release"
 done
 BUNDLE="$PROJECT_DIR/build/linux/x64/$FLAVOUR/bundle/petzval_studio"
-JAR="$PROJECT_DIR/java/petzval-renderer/target/petzval-renderer.jar"
+# Use the runnable fat jar (has Main-Class + bundled deps). The plain
+# target/petzval-renderer.jar is the thin no-deps jar for Android's Gradle
+# build and is NOT runnable with `java -jar`.
+JAR="$(ls -t "$PROJECT_DIR"/java/petzval-renderer/target/petzval-renderer-*-fat.jar 2>/dev/null | head -1)"
 
 if [ ! -x "$BUNDLE" ]; then
     echo "ERROR: Flutter bundle missing at $BUNDLE" >&2

@@ -158,16 +158,10 @@ public final class WorkspaceService {
         String nowIso = now.toString();
         recipe.put("createdAt", nowIso);
         recipe.put("modifiedAt", nowIso);
-        // SPEC §6.2.1: every module ships powered OFF; a freshly opened image
-        // is shown untouched and the user powers on what they want. The module
-        // `active` flag is the single enable axis (the per-module internal
-        // `enabled`/strength bypasses still exist but are no longer how the
-        // user disables a module).
-        recipe.set("modules", json.createArrayNode()
-                .add(moduleNode("ca", false))
-                .add(moduleNode("deblur", false))
-                .add(moduleNode("sharpen", false))
-                .add(moduleNode("bw", false)));
+        // SPEC §6.2.2: the module stack starts EMPTY; the user builds the
+        // pipeline with the editor's "Add module" catalog. (The Dart recipe
+        // loader purges any modules from pre-v6 documents on read regardless.)
+        recipe.set("modules", json.createArrayNode());
         Files.write(dir.resolve("recipe.json"), json.writeValueAsBytes(recipe));
 
         // Best-effort initial thumbnail.

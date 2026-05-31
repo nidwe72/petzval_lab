@@ -1,12 +1,19 @@
 import 'dart:convert';
 
 class ModuleConfig {
+  /// Module *type* slug (filter / deblur / sharpen / bw). Multiple rows may
+  /// share an `id` (Phase 11.M multi-instance).
   final String id;
+
+  /// Stable identity unique within a recipe — distinguishes two rows of the
+  /// same type so the editor can address them independently. (Phase 11.M / v6.)
+  final String instanceId;
   final bool active;
   final Map<String, dynamic> params;
 
   const ModuleConfig({
     required this.id,
+    required this.instanceId,
     this.active = true,
     this.params = const {},
   });
@@ -14,6 +21,7 @@ class ModuleConfig {
   ModuleConfig copyWith({bool? active, Map<String, dynamic>? params}) {
     return ModuleConfig(
       id: id,
+      instanceId: instanceId,
       active: active ?? this.active,
       params: params ?? this.params,
     );
@@ -21,6 +29,7 @@ class ModuleConfig {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'instanceId': instanceId,
         'active': active,
         'params': params,
       };

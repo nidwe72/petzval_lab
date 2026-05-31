@@ -96,19 +96,14 @@ class LinuxWorkspaceImpl implements WorkspaceImpl {
     // all inactive in v1's default until the user toggles them.
     final nowIso = now.toIso8601String();
     final recipe = <String, dynamic>{
-      'version': 1,
+      'version': kRecipeVersion,
       'sourceFilename': sourceFilename,
       'createdAt': nowIso,
       'modifiedAt': nowIso,
-      // SPEC §6.2.1: every module ships powered OFF; a freshly opened image is
-      // shown untouched and the user powers on what they want. The `active`
-      // flag is the single enable axis from here on.
-      'modules': <Map<String, dynamic>>[
-        {'id': 'ca', 'active': false, 'params': <String, dynamic>{}},
-        {'id': 'deblur', 'active': false, 'params': <String, dynamic>{}},
-        {'id': 'sharpen', 'active': false, 'params': <String, dynamic>{}},
-        {'id': 'bw', 'active': false, 'params': <String, dynamic>{}},
-      ],
+      // SPEC §6.2.2: the module stack starts EMPTY. The user builds the
+      // pipeline with the editor's "Add module" catalog; a fresh image is
+      // shown untouched because nothing is in the pipeline.
+      'modules': <Map<String, dynamic>>[],
     };
     await File('${dir.path}/recipe.json')
         .writeAsString(jsonEncode(recipe), flush: true);

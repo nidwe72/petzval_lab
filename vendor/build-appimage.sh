@@ -261,6 +261,22 @@ fi
 
 # ----- appimagetool -----------------------------------------------------------
 OUT="$DIST_DIR/PetzvalStudio-x86_64.AppImage"
+
+# A running AppImage keeps its own file open (and FUSE-mounted) for its whole
+# lifetime, so mksquashfs can't overwrite $OUT — it fails with "Text file
+# busy" (ETXTBSY). Stop any running instance of this AppImage before writing.
+if [ -e "$OUT" ]; then
+    HOLDERS="$(fuser "$OUT" 2>/dev/null || true)"
+    if [ -n "$HOLDERS" ]; then
+        echo "Stopping running AppImage instance(s) holding $OUT:$HOLDERS"
+        fuser -k "$OUT" 2>/dev/null || true
+    fi
+fi
+# Belt-and-braces: kill any leftover mounted-runtime children whose JRE
+# sidecar keeps the squashfs mount busy (mount dir is .mount_Petzva<random>).
+pkill -f '\.mount_Petzva' 2>/dev/null || true
+sleep 1
+
 ARCH=x86_64 "$APPIMAGETOOL" "$APPDIR" "$OUT"
 
 echo

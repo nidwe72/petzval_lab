@@ -42,17 +42,14 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   int _completedRenders = 0;
   int _renderSeq = 0;
   Timer? _autosaveTimer;
-  // Snapshot of the DeepInv algorithm's params at the moment Apply was last
-  // pressed. The Apply button is enabled iff the current deepinv sub-state
-  // differs from this snapshot (i.e., user moved a slider after Apply).
-  // Stays null until the first Apply, which means the button is enabled
-  // on workspace open when DeepInv is the active algorithm — that initial
-  // press kicks off the cache-populating first render (Phase 11.G).
-  Map<String, dynamic>? _deepInvLastApplied;
-  // Same shape as _deepInvLastApplied but tracks the Upscayl-algorithm
-  // sub-state. Apply button is enabled iff the current upscayl sub-state
-  // differs from this snapshot (initial null = enabled on workspace open).
-  Map<String, dynamic>? _upscaylLastApplied;
+  // Per-instance snapshot of a Sharpen instance's DeepInv params at its last
+  // Apply press, keyed by the module's `instanceId` (Phase 11.M — there can be
+  // several Sharpen instances, each Apply-gated independently). The Apply
+  // button for an instance is enabled iff its current deepinv sub-state differs
+  // from this snapshot; absence (no entry) means "never applied" → enabled.
+  final Map<String, Map<String, dynamic>> _deepInvApplied = {};
+  // Same, for each instance's Upscayl sub-state.
+  final Map<String, Map<String, dynamic>> _upscaylApplied = {};
   // In-flight thumbnail save started by _onWillPop; popped back to the browser
   // so it can await completion before refreshing the workspace tile.
   Future<void>? _pendingThumbnailSave;
@@ -143,47 +140,97 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     }
   }
 
-  ModuleConfig? _module(String id) {
+  // ---- Module-list mutations (Phase 11.M — keyed by instanceId) ----
+
+  ModuleConfig? _instance(String instanceId) {
     final recipe = _recipe;
     if (recipe == null) return null;
     for (final m in recipe.modules) {
-      if (m.id == id) return m;
+      if (m.instanceId == instanceId) return m;
     }
     return null;
   }
 
-  void _setModuleParam(String moduleId, String key, Object value) {
+  void _setModuleParam(String instanceId, String key, Object value) {
     final recipe = _recipe;
     if (recipe == null) return;
-    final newModules = recipe.modules.map((m) {
-      if (m.id != moduleId) return m;
-      return m.copyWith(params: {...m.params, key: value});
-    }).toList(growable: false);
+    final newModules = recipe.modules
+        .map((m) => m.instanceId == instanceId
+            ? m.copyWith(params: {...m.params, key: value})
+            : m)
+        .toList(growable: false);
     setState(() => _recipe = recipe.withModules(newModules));
     _render();
     _scheduleAutosave();
   }
 
-  /// §6.2.1: flips a module's power switch. Re-renders so the preview reflects
-  /// the change — except when powering *on* a heavy-tier Sharpen algorithm
-  /// (DeepInv/Upscayl), which stays Apply-gated. Powering such a module *off*
-  /// still re-renders (cheap: the renderer just skips it).
-  void _setModuleActive(String moduleId, bool active) {
+  /// §6.2.1: flips an instance's power switch. Re-renders so the preview
+  /// reflects the change — except when powering *on* a heavy-tier Sharpen
+  /// algorithm (DeepInv/Upscayl), which stays Apply-gated. Powering such a
+  /// module *off* still re-renders (cheap: the renderer just skips it).
+  void _setModuleActive(String instanceId, bool active) {
     final recipe = _recipe;
     if (recipe == null) return;
     final newModules = recipe.modules
-        .map((m) => m.id == moduleId ? m.copyWith(active: active) : m)
+        .map((m) => m.instanceId == instanceId ? m.copyWith(active: active) : m)
         .toList(growable: false);
     setState(() => _recipe = recipe.withModules(newModules));
     _scheduleAutosave();
 
+    final m = newModules.firstWhere((x) => x.instanceId == instanceId);
     var skipRender = false;
-    if (active && moduleId == _sharpenModuleId) {
-      final algo = _sharpenAlgorithm(
-          newModules.firstWhere((m) => m.id == _sharpenModuleId));
+    if (active && m.id == _sharpenModuleId) {
+      final algo = _sharpenAlgorithm(m);
       skipRender = algo == 'deepinv' || algo == 'upscayl';
     }
     if (!skipRender) _render();
+  }
+
+  /// §6.2.2: appends a new module of [typeId] to the bottom of the stack,
+  /// powered off with default params. No render — an off module is a no-op.
+  void _addModule(String typeId) {
+    final recipe = _recipe;
+    if (recipe == null) return;
+    final added = ModuleConfig(
+      id: typeId,
+      instanceId: newInstanceId(typeId),
+      active: false,
+      params: const {},
+    );
+    setState(() =>
+        _recipe = recipe.withModules([...recipe.modules, added]));
+    _scheduleAutosave();
+  }
+
+  void _removeModule(String instanceId) {
+    final recipe = _recipe;
+    if (recipe == null) return;
+    final newModules = recipe.modules
+        .where((m) => m.instanceId != instanceId)
+        .toList(growable: false);
+    setState(() {
+      _recipe = recipe.withModules(newModules);
+      _deepInvApplied.remove(instanceId);
+      _upscaylApplied.remove(instanceId);
+    });
+    _render();
+    _scheduleAutosave();
+  }
+
+  /// Moves an instance up (delta −1) or down (delta +1) in the pipeline.
+  void _moveModule(String instanceId, int delta) {
+    final recipe = _recipe;
+    if (recipe == null) return;
+    final list = List<ModuleConfig>.from(recipe.modules);
+    final i = list.indexWhere((m) => m.instanceId == instanceId);
+    final j = i + delta;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    final tmp = list[i];
+    list[i] = list[j];
+    list[j] = tmp;
+    setState(() => _recipe = recipe.withModules(list));
+    _render();
+    _scheduleAutosave();
   }
 
   // ---- Sharpen v2 helpers (algorithm picker + per-algorithm sub-state) ----
@@ -227,22 +274,22 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         algorithms[algo] as Map? ?? _defaultsFor(algo));
   }
 
-  void _setSharpenAlgorithm(String algo) {
-    final sharpen = _module(_sharpenModuleId);
+  void _setSharpenAlgorithm(String instanceId, String algo) {
     final recipe = _recipe;
+    final sharpen = _instance(instanceId);
     if (sharpen == null || recipe == null) return;
     final params = Map<String, dynamic>.from(sharpen.params);
     params['algorithm'] = algo;
     final newModules = recipe.modules.map((m) =>
-        m.id == _sharpenModuleId ? m.copyWith(params: params) : m)
+        m.instanceId == instanceId ? m.copyWith(params: params) : m)
         .toList(growable: false);
     setState(() {
       _recipe = recipe.withModules(newModules);
-      // Switching to a gated algorithm clears its last-applied snapshot so
-      // the first press of Apply triggers the un-cached first render
-      // (Phase 11.G's cache then populates from there).
-      if (algo == 'deepinv') _deepInvLastApplied = null;
-      if (algo == 'upscayl') _upscaylLastApplied = null;
+      // Switching to a gated algorithm clears this instance's last-applied
+      // snapshot so the first press of Apply triggers the un-cached first
+      // render (Phase 11.G's cache then populates from there).
+      if (algo == 'deepinv') _deepInvApplied.remove(instanceId);
+      if (algo == 'upscayl') _upscaylApplied.remove(instanceId);
     });
     _scheduleAutosave();
     if (algo == 'usm' || algo == 'lapsrn') {
@@ -252,9 +299,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     }
   }
 
-  void _setSharpenAlgorithmParam(String algo, String key, Object value) {
-    final sharpen = _module(_sharpenModuleId);
+  void _setSharpenAlgorithmParam(
+      String instanceId, String algo, String key, Object value) {
     final recipe = _recipe;
+    final sharpen = _instance(instanceId);
     if (sharpen == null || recipe == null) return;
     final params = Map<String, dynamic>.from(sharpen.params);
     final algorithms = Map<String, dynamic>.from(
@@ -265,7 +313,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     algorithms[algo] = inner;
     params['algorithms'] = algorithms;
     final newModules = recipe.modules.map((m) =>
-        m.id == _sharpenModuleId ? m.copyWith(params: params) : m)
+        m.instanceId == instanceId ? m.copyWith(params: params) : m)
         .toList(growable: false);
     setState(() => _recipe = recipe.withModules(newModules));
     _scheduleAutosave();
@@ -286,31 +334,33 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     return true;
   }
 
-  bool _deepInvHasUnapplied(Map<String, dynamic> current) {
-    final last = _deepInvLastApplied;
+  bool _deepInvHasUnapplied(String instanceId, Map<String, dynamic> current) {
+    final last = _deepInvApplied[instanceId];
     if (last == null) return true;
     return !_mapsEqual(current, last);
   }
 
-  bool _upscaylHasUnapplied(Map<String, dynamic> current) {
-    final last = _upscaylLastApplied;
+  bool _upscaylHasUnapplied(String instanceId, Map<String, dynamic> current) {
+    final last = _upscaylApplied[instanceId];
     if (last == null) return true;
     return !_mapsEqual(current, last);
   }
 
-  Future<void> _applyDeepInv() async {
-    final sharpen = _module(_sharpenModuleId);
+  Future<void> _applyDeepInv(String instanceId) async {
+    final sharpen = _instance(instanceId);
     if (sharpen == null) return;
     final current = _sharpenAlgoParams(sharpen, 'deepinv');
-    setState(() => _deepInvLastApplied = Map<String, dynamic>.from(current));
+    setState(() =>
+        _deepInvApplied[instanceId] = Map<String, dynamic>.from(current));
     await _render();
   }
 
-  Future<void> _applyUpscayl() async {
-    final sharpen = _module(_sharpenModuleId);
+  Future<void> _applyUpscayl(String instanceId) async {
+    final sharpen = _instance(instanceId);
     if (sharpen == null) return;
     final current = _sharpenAlgoParams(sharpen, 'upscayl');
-    setState(() => _upscaylLastApplied = Map<String, dynamic>.from(current));
+    setState(() =>
+        _upscaylApplied[instanceId] = Map<String, dynamic>.from(current));
     await _render();
   }
 
@@ -549,8 +599,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   Widget _buildControls(ThemeData theme) {
+    final modules = _recipe?.modules ?? const <ModuleConfig>[];
     return Container(
-      constraints: const BoxConstraints(maxHeight: 280),
+      constraints: const BoxConstraints(maxHeight: 320),
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainer,
         border: Border(top: BorderSide(color: theme.dividerColor)),
@@ -560,13 +611,19 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _buildFilterSection(theme),
-            const SizedBox(height: 12),
-            _buildDeblurSection(theme),
-            const SizedBox(height: 12),
-            _buildSharpenSection(theme),
-            const SizedBox(height: 12),
-            _buildBwSection(theme),
+            for (var i = 0; i < modules.length; i++) ...[
+              _buildModuleRow(theme, modules[i], i, modules.length),
+              const Divider(height: 20),
+            ],
+            if (modules.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text('No modules yet — add one to start.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    )),
+              ),
+            _buildAddModuleButton(theme),
             const SizedBox(height: 4),
             Align(
               alignment: Alignment.centerRight,
@@ -581,46 +638,135 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     );
   }
 
-  /// §6.2.1 — darktable-style module header: a clickable power dot (lit =
-  /// powered on, dim = off) followed by the module title. Clicking the dot
-  /// toggles the module's `active` flag. The module's controls are shown only
-  /// when it is powered on.
-  Widget _buildModuleHeader(ThemeData theme, String title, ModuleConfig? m) {
-    final active = m?.active ?? false;
-    return Row(
+  /// §6.2.2 — the "Add module" catalog. Any type, any number of times.
+  Widget _buildAddModuleButton(ThemeData theme) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: PopupMenuButton<String>(
+        tooltip: 'Add module',
+        onSelected: _addModule,
+        itemBuilder: (_) => [
+          for (final t in kModuleCatalog)
+            PopupMenuItem<String>(value: t, child: Text(_typeName(t))),
+        ],
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border.all(color: theme.colorScheme.outline),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.add, size: 18),
+              const SizedBox(width: 6),
+              Text('Add module', style: theme.textTheme.labelLarge),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Short, header-friendly type name.
+  String _typeName(String typeId) {
+    switch (typeId) {
+      case _filterModuleId:
+        return 'Filter';
+      case _deblurModuleId:
+        return 'Deblur';
+      case _sharpenModuleId:
+        return 'Sharpen';
+      case _bwModuleId:
+        return 'B&W';
+      default:
+        return typeId;
+    }
+  }
+
+  /// §6.2.2: a numbered suffix only when more than one instance of the type is
+  /// present ("Sharpen 1", "Sharpen 2"); a lone instance shows just the name.
+  String _moduleLabel(ModuleConfig m, List<ModuleConfig> all) {
+    final base = _typeName(m.id);
+    final sameType = all.where((x) => x.id == m.id).toList(growable: false);
+    if (sameType.length <= 1) return base;
+    final ordinal =
+        sameType.indexWhere((x) => x.instanceId == m.instanceId) + 1;
+    return '$base $ordinal';
+  }
+
+  /// One module row: §6.2.1 power dot · label · up/down · remove, then the
+  /// module's controls (always shown while present — §6.2.1).
+  Widget _buildModuleRow(
+      ThemeData theme, ModuleConfig m, int index, int total) {
+    final modules = _recipe?.modules ?? const <ModuleConfig>[];
+    final label = _moduleLabel(m, modules);
+    final active = m.active;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        IconButton(
-          tooltip: m == null ? null : (active ? 'Disable $title' : 'Enable $title'),
-          iconSize: 14,
-          visualDensity: VisualDensity.compact,
-          padding: const EdgeInsets.only(right: 8),
-          constraints: const BoxConstraints(),
-          icon: Icon(
-            Icons.circle,
-            size: 14,
-            color: active ? theme.colorScheme.primary : theme.disabledColor,
-          ),
-          onPressed: m == null ? null : () => _setModuleActive(m.id, !active),
+        Row(
+          children: [
+            IconButton(
+              tooltip: active ? 'Disable $label' : 'Enable $label',
+              iconSize: 14,
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.only(right: 8),
+              constraints: const BoxConstraints(),
+              icon: Icon(Icons.circle,
+                  size: 14,
+                  color:
+                      active ? theme.colorScheme.primary : theme.disabledColor),
+              onPressed: () => _setModuleActive(m.instanceId, !active),
+            ),
+            Expanded(
+              child: Text(label,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: active ? null : theme.colorScheme.onSurfaceVariant,
+                  )),
+            ),
+            IconButton(
+              tooltip: 'Move up',
+              iconSize: 18,
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.keyboard_arrow_up),
+              onPressed: index == 0 ? null : () => _moveModule(m.instanceId, -1),
+            ),
+            IconButton(
+              tooltip: 'Move down',
+              iconSize: 18,
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.keyboard_arrow_down),
+              onPressed:
+                  index == total - 1 ? null : () => _moveModule(m.instanceId, 1),
+            ),
+            IconButton(
+              tooltip: 'Remove $label',
+              iconSize: 18,
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.close),
+              onPressed: () => _removeModule(m.instanceId),
+            ),
+          ],
         ),
-        Text(
-          title,
-          style: theme.textTheme.labelLarge?.copyWith(
-            color: active ? null : theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
+        _buildModuleControls(theme, m),
       ],
     );
   }
 
-  Widget _buildFilterSection(ThemeData theme) {
-    final filter = _module(_filterModuleId);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildModuleHeader(theme, 'Filter', filter),
-        if (filter != null && filter.active) _buildFilterControls(theme, filter),
-      ],
-    );
+  Widget _buildModuleControls(ThemeData theme, ModuleConfig m) {
+    switch (m.id) {
+      case _filterModuleId:
+        return _buildFilterControls(theme, m);
+      case _deblurModuleId:
+        return _buildDeblurControls(theme, m);
+      case _sharpenModuleId:
+        return _buildSharpenControls(theme, m);
+      case _bwModuleId:
+        return _buildBwControls(theme, m);
+      default:
+        return const SizedBox.shrink();
+    }
   }
 
   Widget _buildFilterControls(ThemeData theme, ModuleConfig filter) {
@@ -633,7 +779,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           value: mode,
           onChanged: (v) {
             if (v == null) return;
-            _setModuleParam(_filterModuleId, 'mode', v);
+            _setModuleParam(filter.instanceId, 'mode', v);
           },
           items: const [
             DropdownMenuItem(value: 'fullRgb', child: Text('Full RGB')),
@@ -643,17 +789,6 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             DropdownMenuItem(value: 'luminance', child: Text('Luminance')),
           ],
         ),
-      ],
-    );
-  }
-
-  Widget _buildDeblurSection(ThemeData theme) {
-    final deblur = _module(_deblurModuleId);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildModuleHeader(theme, 'Deblur (Richardson-Lucy)', deblur),
-        if (deblur != null && deblur.active) _buildDeblurControls(theme, deblur),
       ],
     );
   }
@@ -673,7 +808,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           min: 0,
           max: 5,
           decimals: 1,
-          onChanged: (v) => _setModuleParam(_deblurModuleId, 'sigmaCenter', v),
+          onChanged: (v) =>
+              _setModuleParam(deblur.instanceId, 'sigmaCenter', v),
         ),
         _paramSlider(
           theme,
@@ -682,7 +818,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           min: 0,
           max: 10,
           decimals: 1,
-          onChanged: (v) => _setModuleParam(_deblurModuleId, 'sigmaCorner', v),
+          onChanged: (v) =>
+              _setModuleParam(deblur.instanceId, 'sigmaCorner', v),
         ),
         _paramSlider(
           theme,
@@ -691,30 +828,26 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           min: 0.5,
           max: 4,
           decimals: 1,
-          onChanged: (v) => _setModuleParam(_deblurModuleId, 'falloff', v),
+          onChanged: (v) => _setModuleParam(deblur.instanceId, 'falloff', v),
         ),
       ],
     );
   }
 
-  Widget _buildSharpenSection(ThemeData theme) {
-    final sharpen = _module(_sharpenModuleId);
+  Widget _buildSharpenControls(ThemeData theme, ModuleConfig sharpen) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildModuleHeader(theme, 'Sharpen', sharpen),
-        if (sharpen != null && sharpen.active) ...[
-          _buildAlgorithmPicker(theme, sharpen),
-          const SizedBox(height: 8),
-          if (_sharpenAlgorithm(sharpen) == 'usm')
-            _buildUsmControls(theme, sharpen)
-          else if (_sharpenAlgorithm(sharpen) == 'lapsrn')
-            _buildLapsrnControls(theme, sharpen)
-          else if (_sharpenAlgorithm(sharpen) == 'deepinv')
-            _buildDeepInvControls(theme, sharpen)
-          else
-            _buildUpscaylControls(theme, sharpen),
-        ],
+        _buildAlgorithmPicker(theme, sharpen),
+        const SizedBox(height: 8),
+        if (_sharpenAlgorithm(sharpen) == 'usm')
+          _buildUsmControls(theme, sharpen)
+        else if (_sharpenAlgorithm(sharpen) == 'lapsrn')
+          _buildLapsrnControls(theme, sharpen)
+        else if (_sharpenAlgorithm(sharpen) == 'deepinv')
+          _buildDeepInvControls(theme, sharpen)
+        else
+          _buildUpscaylControls(theme, sharpen),
       ],
     );
   }
@@ -736,7 +869,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       showSelectedIcon: false,
       onSelectionChanged: (s) {
         if (s.isEmpty) return;
-        _setSharpenAlgorithm(s.first);
+        _setSharpenAlgorithm(sharpen.instanceId, s.first);
       },
     );
   }
@@ -755,7 +888,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           min: 0,
           max: 8,
           decimals: 1,
-          onChanged: (v) => _setSharpenAlgorithmParam('usm', 'radius', v),
+          onChanged: (v) => _setSharpenAlgorithmParam(sharpen.instanceId, 'usm', 'radius', v),
         ),
         _paramSlider(
           theme,
@@ -764,7 +897,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           min: 0,
           max: 2,
           decimals: 2,
-          onChanged: (v) => _setSharpenAlgorithmParam('usm', 'amount', v),
+          onChanged: (v) => _setSharpenAlgorithmParam(sharpen.instanceId, 'usm', 'amount', v),
         ),
         _paramSlider(
           theme,
@@ -773,7 +906,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           min: 0,
           max: 100,
           decimals: 1,
-          onChanged: (v) => _setSharpenAlgorithmParam('usm', 'threshold', v),
+          onChanged: (v) => _setSharpenAlgorithmParam(sharpen.instanceId, 'usm', 'threshold', v),
         ),
       ],
     );
@@ -791,15 +924,15 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           min: 0,
           max: 200,
           onChanged: (v) =>
-              _setSharpenAlgorithmParam('lapsrn', 'strength', v),
+              _setSharpenAlgorithmParam(sharpen.instanceId, 'lapsrn', 'strength', v),
         ),
-        _buildLapsrnMarginControls(theme, params),
+        _buildLapsrnMarginControls(theme, sharpen, params),
       ],
     );
   }
 
   Widget _buildLapsrnMarginControls(
-      ThemeData theme, Map<String, dynamic> lapsrn) {
+      ThemeData theme, ModuleConfig sharpen, Map<String, dynamic> lapsrn) {
     final marginEnabled = (lapsrn['marginEnabled'] as bool?) ?? false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -809,7 +942,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             Checkbox(
               value: marginEnabled,
               onChanged: (v) => _setSharpenAlgorithmParam(
-                  'lapsrn', 'marginEnabled', v ?? false),
+                  sharpen.instanceId, 'lapsrn', 'marginEnabled', v ?? false),
             ),
             Text('Margin (extra strength toward corners)',
                 style: theme.textTheme.bodyMedium),
@@ -823,7 +956,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             min: 0,
             max: 200,
             onChanged: (v) =>
-                _setSharpenAlgorithmParam('lapsrn', 'marginPeak', v),
+                _setSharpenAlgorithmParam(sharpen.instanceId, 'lapsrn', 'marginPeak', v),
           ),
           _paramSlider(
             theme,
@@ -832,7 +965,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             min: 0.5,
             max: 4,
             onChanged: (v) =>
-                _setSharpenAlgorithmParam('lapsrn', 'marginFalloff', v),
+                _setSharpenAlgorithmParam(sharpen.instanceId, 'lapsrn', 'marginFalloff', v),
           ),
         ],
       ],
@@ -852,7 +985,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           min: 4,
           max: 30,
           onChanged: (v) => _setSharpenAlgorithmParam(
-              'deepinv', 'iterations', v.toInt()),
+              sharpen.instanceId, 'deepinv', 'iterations', v.toInt()),
         ),
         _paramSlider(
           theme,
@@ -860,7 +993,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           value: (params['sigma'] as num?)?.toDouble() ?? 0.03,
           min: 0.005,
           max: 0.10,
-          onChanged: (v) => _setSharpenAlgorithmParam('deepinv', 'sigma', v),
+          onChanged: (v) => _setSharpenAlgorithmParam(sharpen.instanceId, 'deepinv', 'sigma', v),
         ),
         const SizedBox(height: 4),
         Row(
@@ -876,7 +1009,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
               showSelectedIcon: false,
               onSelectionChanged: (s) {
                 if (s.isEmpty) return;
-                _setSharpenAlgorithmParam('deepinv', 'kernelSize', s.first);
+                _setSharpenAlgorithmParam(sharpen.instanceId, 'deepinv', 'kernelSize', s.first);
               },
             ),
           ],
@@ -887,16 +1020,16 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           value: (params['blend'] as num?)?.toDouble() ?? 0.8,
           min: 0.0,
           max: 1.0,
-          onChanged: (v) => _setSharpenAlgorithmParam('deepinv', 'blend', v),
+          onChanged: (v) => _setSharpenAlgorithmParam(sharpen.instanceId, 'deepinv', 'blend', v),
         ),
         const SizedBox(height: 8),
-        _buildDeepInvApplyButton(theme, params),
+        _buildDeepInvApplyButton(theme, sharpen.instanceId, params),
       ],
     );
   }
 
   Widget _buildDeepInvApplyButton(
-      ThemeData theme, Map<String, dynamic> currentDeepInv) {
+      ThemeData theme, String instanceId, Map<String, dynamic> currentDeepInv) {
     if (_rendering) {
       return ElevatedButton.icon(
         onPressed: _cancelRender,
@@ -904,9 +1037,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         label: const Text('Cancel'),
       );
     }
-    final hasUnapplied = _deepInvHasUnapplied(currentDeepInv);
+    final hasUnapplied = _deepInvHasUnapplied(instanceId, currentDeepInv);
     return ElevatedButton.icon(
-      onPressed: hasUnapplied ? _applyDeepInv : null,
+      onPressed: hasUnapplied ? () => _applyDeepInv(instanceId) : null,
       icon: const Icon(Icons.play_arrow),
       label: const Text('Apply'),
     );
@@ -933,16 +1066,16 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           value: (params['blend'] as num?)?.toDouble() ?? 1.0,
           min: 0.0,
           max: 1.0,
-          onChanged: (v) => _setSharpenAlgorithmParam('upscayl', 'blend', v),
+          onChanged: (v) => _setSharpenAlgorithmParam(sharpen.instanceId, 'upscayl', 'blend', v),
         ),
         const SizedBox(height: 8),
-        _buildUpscaylApplyButton(theme, params),
+        _buildUpscaylApplyButton(theme, sharpen.instanceId, params),
       ],
     );
   }
 
   Widget _buildUpscaylApplyButton(
-      ThemeData theme, Map<String, dynamic> currentUpscayl) {
+      ThemeData theme, String instanceId, Map<String, dynamic> currentUpscayl) {
     if (_rendering) {
       return ElevatedButton.icon(
         onPressed: _cancelRender,
@@ -950,38 +1083,34 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         label: const Text('Cancel'),
       );
     }
-    final hasUnapplied = _upscaylHasUnapplied(currentUpscayl);
+    final hasUnapplied = _upscaylHasUnapplied(instanceId, currentUpscayl);
     return ElevatedButton.icon(
-      onPressed: hasUnapplied ? _applyUpscayl : null,
+      onPressed: hasUnapplied ? () => _applyUpscayl(instanceId) : null,
       icon: const Icon(Icons.play_arrow),
       label: const Text('Apply'),
     );
   }
 
-  Widget _buildBwSection(ThemeData theme) {
-    final bw = _module(_bwModuleId);
+  Widget _buildBwControls(ThemeData theme, ModuleConfig bw) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildModuleHeader(theme, 'B&W', bw),
-        if (bw != null && bw.active) ...[
-          _paramSlider(
-            theme,
-            label: 'Brightness',
-            value: (bw.params['brightness'] as num?)?.toDouble() ?? 0,
-            min: -100,
-            max: 100,
-            onChanged: (v) => _setModuleParam(_bwModuleId, 'brightness', v),
-          ),
-          _paramSlider(
-            theme,
-            label: 'Contrast',
-            value: (bw.params['contrast'] as num?)?.toDouble() ?? 0,
-            min: -100,
-            max: 100,
-            onChanged: (v) => _setModuleParam(_bwModuleId, 'contrast', v),
-          ),
-        ],
+        _paramSlider(
+          theme,
+          label: 'Brightness',
+          value: (bw.params['brightness'] as num?)?.toDouble() ?? 0,
+          min: -100,
+          max: 100,
+          onChanged: (v) => _setModuleParam(bw.instanceId, 'brightness', v),
+        ),
+        _paramSlider(
+          theme,
+          label: 'Contrast',
+          value: (bw.params['contrast'] as num?)?.toDouble() ?? 0,
+          min: -100,
+          max: 100,
+          onChanged: (v) => _setModuleParam(bw.instanceId, 'contrast', v),
+        ),
       ],
     );
   }

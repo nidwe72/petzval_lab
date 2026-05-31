@@ -19,9 +19,36 @@ import '../pipeline/types.dart';
 ///   a faithful darktable-`sharpen` clone — which becomes the new-workspace
 ///   default. `algorithms.usm` sub-state added with defaults; existing
 ///   recipes keep whatever algorithm they already chose.
+/// - v6 (Phase 11.M, §6.2.2): dynamic module stack. Each module row gains a
+///   stable `instanceId`, the stack starts empty, and a type can appear more
+///   than once. The v5→v6 migration **purges** existing workspaces' module
+///   lists (they reopen with an empty stack — destructive, acceptable while
+///   the project is days old).
 /// `Recipe.fromMap` migrates older documents on read so workspaces open
 /// unchanged from the user's POV.
-const int kRecipeVersion = 5;
+const int kRecipeVersion = 6;
+
+/// Module *type* slugs that the editor's "Add module" catalog offers, in
+/// canonical pipeline order (§2 / §5.2 — a suggestion now, not enforced).
+const List<String> kModuleCatalog = [
+  kFilterModuleId,
+  kDeblurModuleId,
+  kSharpenModuleId,
+  kBwModuleId,
+];
+
+/// B&W module id.
+const String kBwModuleId = 'bw';
+
+/// Monotonic counter backing [newInstanceId]; combined with a timestamp so a
+/// freshly added row never collides with one already loaded from disk.
+int _instanceCounter = 0;
+
+/// Generates a recipe-unique `instanceId` for a newly added module of [typeId].
+String newInstanceId(String typeId) {
+  _instanceCounter++;
+  return '$typeId-${DateTime.now().microsecondsSinceEpoch}-$_instanceCounter';
+}
 
 /// Default Unsharp Mask parameter values (§8.2.D). Mirrors darktable's
 /// `sharpen` defaults; radius is a Gaussian σ in source-native pixels.
@@ -102,8 +129,9 @@ class Recipe {
   factory Recipe.fromMap(Map<String, dynamic> map) {
     final modulesRaw = (map['modules'] as List?) ?? const [];
     final loadedVersion = (map['version'] as num?)?.toInt() ?? 1;
-    final modules = modulesRaw.map((e) {
-      final m = e as Map<String, dynamic>;
+    final modules = modulesRaw.asMap().entries.map((entry) {
+      final i = entry.key;
+      final m = entry.value as Map<String, dynamic>;
       var id = m['id'] as String;
       var params = Map<String, dynamic>.from(m['params'] as Map? ?? const {});
 
@@ -181,16 +209,25 @@ class Recipe {
 
       return ModuleConfig(
         id: id,
+        // v6 rows carry their own instanceId; older rows are about to be
+        // purged, so a positional fallback is purely defensive.
+        instanceId: m['instanceId'] as String? ?? '$id-$i',
         active: m['active'] as bool? ?? true,
         params: params,
       );
     }).toList(growable: false);
+    // v5 → v6 migration (§6.2.2): purge every existing workspace's module
+    // list. They reopen with an empty stack; the user re-adds modules. The
+    // per-module migrations above still run but their output is discarded for
+    // pre-v6 documents — kept only so a hand-rolled v6+ document still upgrades.
+    final migratedModules =
+        loadedVersion < 6 ? const <ModuleConfig>[] : modules;
     return Recipe(
       version: loadedVersion < kRecipeVersion ? kRecipeVersion : loadedVersion,
       sourceFilename: map['sourceFilename'] as String? ?? 'source.jpg',
       createdAt: map['createdAt'] as String? ?? '',
       modifiedAt: map['modifiedAt'] as String? ?? '',
-      modules: modules,
+      modules: migratedModules,
     );
   }
 
@@ -269,7 +306,10 @@ List<Map<String, dynamic>> expandModulesForBackend(List<ModuleConfig> modules) {
         'params': {...m.params, 'enabled': true},
       });
     } else {
-      out.add(m.toJson());
+      // Only the fields the GraphQL `ModuleInput` declares (id/active/params).
+      // NOT `m.toJson()` — that also carries the editor-only `instanceId`,
+      // which the strict input type rejects (→ GraphQL validation error).
+      out.add({'id': m.id, 'active': m.active, 'params': m.params});
     }
   }
   return out;
