@@ -30,6 +30,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   // After the FilterModule repurpose it's `filter` (spectral channel
   // selector / virtual green filter). Recipe migration handles the rename.
   static const _filterModuleId = 'filter';
+  // §8.5 — wet-plate colour→mono look module (replaces B&W by convention).
+  static const _collodionModuleId = 'collodion';
 
   final Renderer _renderer = Renderer.create();
   final WorkspaceRepo _repo = WorkspaceRepo();
@@ -712,6 +714,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         return 'Sharpen';
       case _bwModuleId:
         return 'B&W';
+      case _collodionModuleId:
+        return 'Wet Plate';
       default:
         return typeId;
     }
@@ -797,6 +801,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         return _buildSharpenControls(theme, m);
       case _bwModuleId:
         return _buildBwControls(theme, m);
+      case _collodionModuleId:
+        return _buildCollodionControls(theme, m);
       default:
         return const SizedBox.shrink();
     }
@@ -1149,6 +1155,87 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           min: -100,
           max: 100,
           onChanged: (v) => _setModuleParam(bw.instanceId, 'contrast', v),
+        ),
+      ],
+    );
+  }
+
+  /// §8.5 — Wet Plate (Collodion). Two sections: the orthochromatic channel
+  /// mixer (the crucial step) and the faded plate tonality. All math runs
+  /// sRGB-encoded in the Java module; these are the raw % / gamma controls.
+  Widget _buildCollodionControls(ThemeData theme, ModuleConfig c) {
+    final p = c.params;
+    final normalize = (p['autoNormalize'] as bool?) ?? true;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Orthochromatic conversion',
+            style: theme.textTheme.labelMedium
+                ?.copyWith(color: theme.colorScheme.primary)),
+        _paramSlider(
+          theme,
+          label: 'Red',
+          value: (p['orthoR'] as num?)?.toDouble() ?? -100,
+          min: -200,
+          max: 200,
+          onChanged: (v) => _setModuleParam(c.instanceId, 'orthoR', v),
+        ),
+        _paramSlider(
+          theme,
+          label: 'Green',
+          value: (p['orthoG'] as num?)?.toDouble() ?? 0,
+          min: -200,
+          max: 200,
+          onChanged: (v) => _setModuleParam(c.instanceId, 'orthoG', v),
+        ),
+        _paramSlider(
+          theme,
+          label: 'Blue',
+          value: (p['orthoB'] as num?)?.toDouble() ?? 200,
+          min: -200,
+          max: 200,
+          onChanged: (v) => _setModuleParam(c.instanceId, 'orthoB', v),
+        ),
+        Row(
+          children: [
+            Checkbox(
+              value: normalize,
+              onChanged: (v) =>
+                  _setModuleParam(c.instanceId, 'autoNormalize', v ?? true),
+            ),
+            Expanded(
+              child: Text('Auto-normalize (hold Σ = 100 %, exposure-neutral)',
+                  style: theme.textTheme.bodyMedium),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text('Plate tonality',
+            style: theme.textTheme.labelMedium
+                ?.copyWith(color: theme.colorScheme.primary)),
+        _paramSlider(
+          theme,
+          label: 'Lift blacks',
+          value: (p['liftBlacks'] as num?)?.toDouble() ?? 4,
+          min: 0,
+          max: 40,
+          onChanged: (v) => _setModuleParam(c.instanceId, 'liftBlacks', v),
+        ),
+        _paramSlider(
+          theme,
+          label: 'Lower whites',
+          value: (p['lowerWhites'] as num?)?.toDouble() ?? 86,
+          min: 60,
+          max: 100,
+          onChanged: (v) => _setModuleParam(c.instanceId, 'lowerWhites', v),
+        ),
+        _paramSlider(
+          theme,
+          label: 'Midtone lift',
+          value: (p['midLift'] as num?)?.toDouble() ?? 10,
+          min: -100,
+          max: 100,
+          onChanged: (v) => _setModuleParam(c.instanceId, 'midLift', v),
         ),
       ],
     );

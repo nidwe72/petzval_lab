@@ -25,6 +25,7 @@ public final class ModuleRegistry {
         register(new SharpenModule());
         register(new UsmModule()); // §8.2.D — default Sharpen picker algorithm.
         register(new BwModule());
+        register(new CollodionModule()); // §8.5 — wet-plate colour→mono look.
         register(new DeepInvModule());
         register(new UpscaylModule()); // Phase 11.K — third sharpening option.
     }

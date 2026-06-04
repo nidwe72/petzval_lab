@@ -35,10 +35,32 @@ const List<String> kModuleCatalog = [
   kDeblurModuleId,
   kSharpenModuleId,
   kBwModuleId,
+  kCollodionModuleId,
 ];
 
 /// B&W module id.
 const String kBwModuleId = 'bw';
+
+/// Wet Plate (Collodion) module id — §8.5. Self-contained colour→mono look
+/// (replaces B&W by convention). Flat params, so `expandModulesForBackend`
+/// passes it through unchanged; the Java `CollodionModule` defaults every key
+/// (the editor adds it with empty params and writes only what the user touches).
+const String kCollodionModuleId = 'collodion';
+
+/// Default Collodion parameters (§8.5). Orthochromatic weights are percentages
+/// (−100/0/+200 = the canonical blue-sensitive plate); plate-tonality values
+/// are percentages of the 0..1 range except `midLift` (−100..+100 → gamma).
+/// Reference only — the Java module owns the authoritative defaults; keep in
+/// sync with SPEC §8.5 and the editor's inline fallbacks.
+const Map<String, dynamic> kCollodionDefaults = {
+  'orthoR': -100.0,
+  'orthoG': 0.0,
+  'orthoB': 200.0,
+  'autoNormalize': true,
+  'liftBlacks': 4.0,
+  'lowerWhites': 86.0,
+  'midLift': 10.0,
+};
 
 /// Monotonic counter backing [newInstanceId]; combined with a timestamp so a
 /// freshly added row never collides with one already loaded from disk.
