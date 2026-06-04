@@ -66,7 +66,7 @@ public final class UsmModule implements Module {
     }
 
     @Override
-    public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel) {
+    public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel, ProgressReporter progress) {
         double radius = readDouble(params, "radius", 2.0);
         double amount = readDouble(params, "amount", 0.5);
         double threshold = readDouble(params, "threshold", 0.5);

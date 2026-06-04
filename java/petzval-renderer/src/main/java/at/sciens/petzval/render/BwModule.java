@@ -40,7 +40,7 @@ public final class BwModule implements Module {
     }
 
     @Override
-    public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel) {
+    public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel, ProgressReporter progress) {
         final double brightness = readDouble(params, "brightness", 0.0);
         final double contrast = readDouble(params, "contrast", 0.0);
         final float exposureFactor = (float) Math.pow(2.0, brightness / 50.0);

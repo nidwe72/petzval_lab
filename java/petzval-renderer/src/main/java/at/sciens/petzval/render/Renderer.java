@@ -67,12 +67,24 @@ public final class Renderer {
         return sourceLinear != null;
     }
 
+    /** Overload for callers that don't stream progress (analyzers, the smoke
+     *  test, export/thumbnail renders). */
+    public RenderResult render(String renderId, RenderRequest req, AtomicBoolean cancel) {
+        return render(renderId, req, cancel, ProgressReporter.NOOP);
+    }
+
     /**
      * Runs the request synchronously on the calling thread. Callers that want
      * cancellation should pass an AtomicBoolean and flip it from another
      * thread; the renderer polls between module boundaries.
+     *
+     * <p>Phase 11.N: {@code overall} receives the pipeline completion fraction
+     * in {@code [0,1]} — advanced at each module boundary, and (for the heavy
+     * modules) smoothly within a module via the per-module {@link
+     * ProgressReporter} the renderer hands to {@code apply}.
      */
-    public RenderResult render(String renderId, RenderRequest req, AtomicBoolean cancel) {
+    public RenderResult render(String renderId, RenderRequest req,
+                               AtomicBoolean cancel, ProgressReporter overall) {
         Mat src = this.sourceLinear;
         if (src == null) {
             return RenderResult.failed("no source loaded");
@@ -99,6 +111,11 @@ public final class Renderer {
 
                 // Module dispatch.
                 final int srcLong = Math.max(src.cols(), src.rows());
+                int activeCount = 0;
+                for (ModuleSpec s : req.modules) if (s.active) activeCount++;
+                final int total = Math.max(activeCount, 1);
+                overall.report(0.0);
+                int doneCount = 0;
                 for (ModuleSpec spec : req.modules) {
                     if (cancel.get()) return RenderResult.cancelled();
                     if (!spec.active) continue;
@@ -117,11 +134,21 @@ public final class Renderer {
                         params = new HashMap<>(spec.params);
                         params.put("pipelineScale", pipelineScale);
                     }
-                    Mat next = mod.apply(working, params, cancel);
+                    // Map this module's internal [0,1] fraction onto the overall
+                    // pipeline fraction: heavy modules (DeepInv/Upscayl) drive a
+                    // smooth percentage; light modules just jump at their boundary.
+                    final int base = doneCount;
+                    ProgressReporter modProgress = frac -> {
+                        double f = frac < 0 ? 0 : (frac > 1 ? 1 : frac);
+                        overall.report((base + f) / total);
+                    };
+                    Mat next = mod.apply(working, params, cancel, modProgress);
                     if (next != working) {
                         working.release();
                         working = next;
                     }
+                    doneCount++;
+                    overall.report((double) doneCount / total);
                 }
 
                 if (cancel.get()) return RenderResult.cancelled();

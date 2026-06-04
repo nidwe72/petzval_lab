@@ -43,8 +43,8 @@ public final class ModuleRegistry {
         return new Module() {
             @Override public String id() { return id; }
             @Override
-            public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel) {
-                return delegate.apply(buf, params, cancel);
+            public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel, ProgressReporter progress) {
+                return delegate.apply(buf, params, cancel, progress);
             }
         };
     }

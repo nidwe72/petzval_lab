@@ -256,10 +256,16 @@ def _err(rid, message: str) -> tuple[dict, bytes]:
     return ({"op": "error", "rid": rid, "message": message}, b"")
 
 
-def handle_blind_deblur(header: dict, payload: bytes) -> tuple[dict, bytes]:
+def handle_blind_deblur(header: dict, payload: bytes,
+                        progress=None) -> tuple[dict, bytes]:
     """Phase 11.C: DPIR with a user-provided Gaussian PSF (no blind PSF
     estimation yet — that's 11.D). Input/output are CV_32FC3 linear-light
-    RGB row-major float32 (the renderer's working buffer)."""
+    RGB row-major float32 (the renderer's working buffer).
+
+    Phase 11.N: ``progress`` (if given) is called with a [0,1] fraction after
+    each tile so the Java side can stream a live percentage. Only the cache-B
+    miss path (the actual per-tile DPIR loop) reports; a blend-only cache hit
+    returns near-instantly and emits nothing."""
     np, torch, dinv = _heavy_imports()
     rid = header.get("rid")
     try:
@@ -450,6 +456,8 @@ def handle_blind_deblur(header: dict, payload: bytes) -> tuple[dict, bytes]:
                 w_acc[y0:y1, x0:x1] += w2d
                 log(f"  tile {tile_idx}/{total_tiles} [{ty},{tx}] "
                     f"y={y0}:{y1} x={x0}:{x1} done")
+                if progress is not None:
+                    progress(tile_idx / total_tiles)
         dpir_ms = int((time.time() - t1) * 1000)
 
         out_srgb_p = out_acc / np.maximum(w_acc, 1e-8)
@@ -526,7 +534,14 @@ def main() -> int:
             )
         elif op == "blind-deblur":
             try:
-                resp_header, resp_payload = handle_blind_deblur(header, payload)
+                def emit_progress(done, _rid=rid):
+                    # Interleaved progress frame (op="progress") ahead of the
+                    # terminal deblur-result; the Java reader forwards these to
+                    # the render's ProgressReporter and keeps reading.
+                    write_frame(stdout, {"op": "progress", "rid": _rid,
+                                         "done": float(done)})
+                resp_header, resp_payload = handle_blind_deblur(
+                    header, payload, emit_progress)
                 write_frame(stdout, resp_header, resp_payload)
             except Exception as e:
                 # Any algorithm-side blow-up: surface as a structured error

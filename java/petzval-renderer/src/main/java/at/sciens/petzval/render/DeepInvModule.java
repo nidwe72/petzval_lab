@@ -54,7 +54,7 @@ public final class DeepInvModule implements Module {
     }
 
     @Override
-    public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel) {
+    public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel, ProgressReporter progress) {
         // Phase 11.E: no Java-side cap. The Python worker tiles internally
         // (1024-px tiles + 64-px overlap, KIN on a downsampled copy, seam
         // blend). Whatever the renderer hands us is what the worker sees.
@@ -79,7 +79,10 @@ public final class DeepInvModule implements Module {
             request.put("params", pyParams);
 
             long t0 = System.nanoTime();
-            PythonWorker.Frame resp = getOrStartWorker().send(request, payload);
+            // Phase 11.N: forward the worker's per-tile progress frames to the
+            // render's ProgressReporter for a live percentage.
+            PythonWorker.Frame resp =
+                    getOrStartWorker().send(request, payload, progress::report);
             long ms = (System.nanoTime() - t0) / 1_000_000;
 
             String op = String.valueOf(resp.header().get("op"));

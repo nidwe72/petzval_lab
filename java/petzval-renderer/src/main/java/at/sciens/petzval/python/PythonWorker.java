@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.DoubleConsumer;
 
 /**
  * Long-lived Python sidecar worker — SPEC §4.3 + §8.2.B, Phase 11.A skeleton.
@@ -111,6 +112,37 @@ public final class PythonWorker implements Closeable {
                     + process.exitValue() + ")");
         }
         return sendInternal(header, payload);
+    }
+
+    /**
+     * Like {@link #send(Map, byte[])}, but forwards interleaved {@code
+     * progress} frames (Phase 11.N) to {@code onProgress} and keeps reading
+     * until the terminal frame. Used by the DeepInv module so its per-tile
+     * worker progress drives a live percentage. {@code onProgress} may be null.
+     */
+    public synchronized Frame send(Map<String, Object> header, byte[] payload,
+                                   DoubleConsumer onProgress) throws IOException {
+        if (process == null) {
+            throw new IllegalStateException("worker not started");
+        }
+        if (!process.isAlive()) {
+            throw new IOException("python worker is not alive (exit code "
+                    + process.exitValue() + ")");
+        }
+        Map<String, Object> hdr = new HashMap<>(header);
+        hdr.putIfAbsent("rid", UUID.randomUUID().toString());
+        writeFrame(out, hdr, payload);
+        while (true) {
+            Frame f = readFrame(in);
+            if ("progress".equals(f.header().get("op"))) {
+                Object d = f.header().get("done");
+                if (onProgress != null && d instanceof Number) {
+                    onProgress.accept(((Number) d).doubleValue());
+                }
+                continue;
+            }
+            return f;
+        }
     }
 
     private Frame sendInternal(Map<String, Object> header, byte[] payload)

@@ -36,9 +36,14 @@ dependencies:
   cupertino_icons: ^1.0.8
 
   # HTTP transport to the Java backend (sidecar on Linux, in-process on
-  # Android, hosted server on Web). graphql_flutter lands in Phase 5 when
-  # we need the subscription transport for in-render progress events.
+  # Android, hosted server on Web). We hand-roll GraphQL-over-HTTP on `http`
+  # rather than adopting graphql_flutter (SPEC §4.2).
   http: ^1.2.0
+
+  # WebSocket client for the renderEvents subscription (Phase 11.N) — a
+  # hand-rolled graphql-transport-ws client carries the live render
+  # percentage. Uniform across Linux desktop / Web / Android.
+  web_socket_channel: ^3.0.0
 
   # Platform file picker. GTK chooser on Linux, SAF on Android, native
   # browser file input on Web.

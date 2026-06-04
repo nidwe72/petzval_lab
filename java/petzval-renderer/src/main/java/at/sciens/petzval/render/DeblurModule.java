@@ -40,7 +40,7 @@ public final class DeblurModule implements Module {
     }
 
     @Override
-    public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel) {
+    public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel, ProgressReporter progress) {
         boolean enabled = readBool(params, "enabled", false);
         if (!enabled) return buf;
 

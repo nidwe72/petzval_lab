@@ -119,7 +119,7 @@ public final class UpscaylModule implements Module {
     }
 
     @Override
-    public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel) {
+    public Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel, ProgressReporter progress) {
         final double blend = clamp01(readDouble(params, "blend", 1.0));
         // The recipe carries a `model` field for forward-compat; in v1
         // it's locked to "remacri" and any other value is silently
@@ -158,7 +158,7 @@ public final class UpscaylModule implements Module {
                 LOG.info("upscayl: cache HIT for fp={} model={} {}x{} input",
                         Long.toHexString(fp), model, inW, inH);
             } else {
-                upscayled = computeAndCache(buf, fp, model, inW, inH, cancel);
+                upscayled = computeAndCache(buf, fp, model, inW, inH, cancel, progress);
                 if (upscayled == null) return buf; // cancelled
                 inferMs = (System.nanoTime() - t0) / 1_000_000;
             }
@@ -211,7 +211,8 @@ public final class UpscaylModule implements Module {
      *  pasting into the output canvas. Tile size is auto-picked from the
      *  Vulkan heap budget using Upscayl-CLI's thresholds. */
     private Mat computeAndCache(Mat buf, long fp, String model,
-                                int inW, int inH, AtomicBoolean cancel) {
+                                int inW, int inH, AtomicBoolean cancel,
+                                ProgressReporter progress) {
         final int scale = UpscaylNative.SCALE;
         final int outW = inW * scale;
         final int outH = inH * scale;
@@ -310,6 +311,7 @@ public final class UpscaylModule implements Module {
                 // about-to-be-overwritten storage; nothing to free.
 
                 tileIdx++;
+                progress.report((double) tileIdx / totalTiles);
             }
         }
 

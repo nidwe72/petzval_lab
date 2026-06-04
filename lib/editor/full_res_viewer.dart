@@ -27,6 +27,7 @@ class _FullResViewerState extends State<FullResViewer> {
 
   Uint8List? _bytes;
   String? _error;
+  double? _progress;
 
   @override
   void initState() {
@@ -43,13 +44,18 @@ class _FullResViewerState extends State<FullResViewer> {
 
   Future<void> _renderFull() async {
     try {
-      final result = await _renderer.render({
-        'targetLongEdge': 0, // ignored when fullRes is true
-        'fullRes': true,
-        // Same expansion as the editor preview so the picked Sharpen algorithm
-        // (USM/LapSRN/DeepInv/Upscayl) actually applies at full resolution.
-        'modules': expandModulesForBackend(widget.state.modules),
-      });
+      final result = await _renderer.render(
+        {
+          'targetLongEdge': 0, // ignored when fullRes is true
+          'fullRes': true,
+          // Same expansion as the editor preview so the picked Sharpen algorithm
+          // (USM/LapSRN/DeepInv/Upscayl) actually applies at full resolution.
+          'modules': expandModulesForBackend(widget.state.modules),
+        },
+        onProgress: (f) {
+          if (mounted) setState(() => _progress = f);
+        },
+      );
       if (!mounted) return;
       if (result.ok && result.bytes != null) {
         setState(() => _bytes = result.bytes);
@@ -102,15 +108,17 @@ class _FullResViewerState extends State<FullResViewer> {
       );
     }
     if (_bytes == null) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            CircularProgressIndicator(),
-            SizedBox(height: 16),
+            CircularProgressIndicator(value: _progress),
+            const SizedBox(height: 16),
             Text(
-              'Rendering full resolution…',
-              style: TextStyle(color: Colors.white70),
+              _progress == null
+                  ? 'Rendering full resolution…'
+                  : 'Rendering full resolution… ${(_progress! * 100).round()}%',
+              style: const TextStyle(color: Colors.white70),
             ),
           ],
         ),

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:http/http.dart' as http;
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'platform_env.dart';
 
@@ -53,9 +54,11 @@ enum PzStatus {
 /// Java backend (sidecar on Linux, in-process on Android, hosted server on
 /// Web) over HTTP/GraphQL.
 ///
-/// Phase 1: synchronous render with paired upload/result HTTP endpoints
-/// flanking the GraphQL mutations. Phase 5 will add the subscription
-/// transport for in-render progress events.
+/// Phase 11.N: the `render` mutation returns a `renderId` immediately; we
+/// open the `renderEvents` WebSocket subscription to stream a live percentage
+/// and learn when the render finishes, then fetch the bytes from `/result`
+/// (which returns at once, since the render is already done). `cancel`
+/// targets the in-flight render via the `cancel` mutation.
 class Renderer {
   static String? _cachedVersion;
   static Object? _cachedLoadError;
@@ -83,6 +86,9 @@ class Renderer {
 
   final _Backend _b;
   bool _disposed = false;
+
+  /// The render currently in flight, so [cancel] knows what to target.
+  String? _inFlightRenderId;
 
   Renderer._(this._b);
 
@@ -119,7 +125,14 @@ class Renderer {
   /// Runs the module stack described by [request] against the current source.
   /// [request] follows the GraphQL RenderRequestInput shape — same keys
   /// (`targetLongEdge`, `fullRes`, `modules`) as the schema.
-  Future<RenderResult> render(Map<String, dynamic> request) async {
+  ///
+  /// [onProgress] (optional) receives the pipeline completion fraction in
+  /// `[0,1]` as the render advances — driven per-tile by the heavy modules
+  /// (DeepInv/Upscayl) via the `renderEvents` subscription.
+  Future<RenderResult> render(
+    Map<String, dynamic> request, {
+    void Function(double fraction)? onProgress,
+  }) async {
     if (_disposed) throw StateError('Renderer disposed.');
     try {
       final data = await _b._query(
@@ -127,8 +140,17 @@ class Renderer {
         variables: {'r': request},
       );
       final renderId = data['render'] as String;
-      final result = await _b._getResult(renderId);
-      return result;
+      _inFlightRenderId = renderId;
+      try {
+        // Stream progress and block (without holding an HTTP request open)
+        // until the render reaches a terminal event over the WebSocket.
+        await _b._awaitRenderDone(renderId, onProgress);
+      } catch (_) {
+        // WebSocket unavailable/failed — fall through to the blocking GET,
+        // which also waits for completion (localhost transitional path).
+      }
+      // Render is done; this returns immediately with the bytes.
+      return await _b._getResult(renderId);
     } catch (e) {
       return RenderResult(
         status: _classify(e),
@@ -137,13 +159,21 @@ class Renderer {
         height: 0,
         error: e.toString(),
       );
+    } finally {
+      _inFlightRenderId = null;
     }
   }
 
-  /// Asks the renderer to drop the in-flight render. No-op for Phase 1's
-  /// synchronous renders; meaningful once async/subscriptions land.
+  /// Asks the renderer to drop the in-flight render. Fire-and-forget — the
+  /// render bails at its next module/tile boundary and surfaces as a
+  /// [PzStatus.cancelled] result to the awaiting [render] call.
   void cancel() {
-    // Phase 5: send GraphQL cancel mutation with the in-flight renderId.
+    final id = _inFlightRenderId;
+    if (id == null) return;
+    _b
+        ._query(r'mutation($id: ID!) { cancel(renderId: $id) }',
+            variables: {'id': id})
+        .catchError((_) => null);
   }
 
   PzStatus _classify(Object e) {
@@ -243,6 +273,70 @@ class _Backend {
     }
     final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
     return decoded['uploadId'] as String;
+  }
+
+  /// Opens the `renderEvents` subscription over WebSocket, forwards the
+  /// `done` fraction to [onProgress], and completes when the render reaches a
+  /// terminal event (or the stream closes / errors). Speaks the same
+  /// graphql-transport-ws message shape as the Java [GraphQLWsHandler]; no
+  /// subprotocol negotiation since we control both ends (SPEC §4.2 / 11.N).
+  Future<void> _awaitRenderDone(
+      String renderId, void Function(double)? onProgress) async {
+    final base = await _baseUrl();
+    final wsUri = base.replace(
+      scheme: base.scheme == 'https' ? 'wss' : 'ws',
+      path: '/graphql-ws',
+    );
+    final channel = WebSocketChannel.connect(wsUri);
+    final done = Completer<void>();
+    const opId = '1';
+    void finish() {
+      if (!done.isCompleted) done.complete();
+    }
+
+    final sub = channel.stream.listen(
+      (raw) {
+        final m = jsonDecode(raw as String) as Map<String, dynamic>;
+        switch (m['type']) {
+          case 'connection_ack':
+            channel.sink.add(jsonEncode({
+              'id': opId,
+              'type': 'subscribe',
+              'payload': {
+                'query':
+                    r'subscription($id: ID!){ renderEvents(renderId: $id){ done status } }',
+                'variables': {'id': renderId},
+              },
+            }));
+            break;
+          case 'next':
+            final ev = (m['payload']?['data'])?['renderEvents']
+                as Map<String, dynamic>?;
+            if (ev != null) {
+              final d = ev['done'];
+              if (d is num && onProgress != null) onProgress(d.toDouble());
+              final status = ev['status'] as String?;
+              if (status != null && status != 'PROGRESS') finish();
+            }
+            break;
+          case 'complete':
+          case 'error':
+            finish();
+            break;
+        }
+      },
+      onError: (_) => finish(),
+      onDone: finish,
+      cancelOnError: true,
+    );
+
+    channel.sink.add(jsonEncode({'type': 'connection_init'}));
+    try {
+      await done.future;
+    } finally {
+      await sub.cancel();
+      await channel.sink.close();
+    }
   }
 
   Future<RenderResult> _getResult(String renderId) async {

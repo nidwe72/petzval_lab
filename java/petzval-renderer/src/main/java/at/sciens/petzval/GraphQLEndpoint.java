@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import graphql.ExecutionInput;
 import graphql.ExecutionResult;
 import graphql.GraphQL;
+import graphql.execution.SubscriptionExecutionStrategy;
 import graphql.scalars.ExtendedScalars;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.idl.RuntimeWiring;
@@ -114,10 +115,23 @@ public final class GraphQLEndpoint {
                                     env.getArgument("stackJson"));
                             return true;
                         }))
+                .type("Subscription", b -> b
+                        // Phase 11.N: progress + terminal events for a render,
+                        // pushed over the /graphql-ws WebSocket. Resolver returns
+                        // the per-render reactive-streams Publisher.
+                        .dataFetcher("renderEvents", env -> {
+                            String renderId = env.getArgument("renderId");
+                            return service.eventPublisher(renderId);
+                        }))
                 .build();
         GraphQLSchema schema = new SchemaGenerator()
                 .makeExecutableSchema(typeRegistry, wiring);
-        this.graphQL = GraphQL.newGraphQL(schema).build();
+        // Subscriptions REQUIRE the SubscriptionExecutionStrategy — the
+        // default (AsyncExecutionStrategy) does not return a Publisher from
+        // getData(), so renderEvents would never stream (Phase 11.N).
+        this.graphQL = GraphQL.newGraphQL(schema)
+                .subscriptionExecutionStrategy(new SubscriptionExecutionStrategy())
+                .build();
     }
 
     public void register(Javalin app) {
@@ -128,6 +142,11 @@ public final class GraphQLEndpoint {
         // Workspace binary files. The {file} path param is a fixed enum
         // (source.jpg / thumbnail.jpg / export.jpg) for ID-traversal safety.
         app.get("/workspace/{sessionId}/{id}/{file}", this::handleWorkspaceFile);
+        // Phase 11.N: render-progress subscription over WebSocket
+        // (graphql-transport-ws message shape; plain WS, no subprotocol
+        // negotiation since we control both ends).
+        GraphQLWsHandler wsHandler = new GraphQLWsHandler(graphQL, json);
+        app.ws("/graphql-ws", wsHandler::configure);
     }
 
     private Map<String, Object> workspaceMap(WorkspaceService.WorkspaceSummary s) {

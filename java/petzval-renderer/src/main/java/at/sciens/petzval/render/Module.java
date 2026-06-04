@@ -17,10 +17,14 @@ public interface Module {
      * Apply this module to {@code buf}. May modify {@code buf} in place or
      * replace its content; returns the new buffer (often the same Mat).
      *
-     * @param buf    the 32-bit float linear-RGB working buffer
-     * @param params module-specific parameters (may be empty)
-     * @param cancel cooperatively-checked flag the module may poll inside
-     *               long inner loops to abort early
+     * @param buf      the 32-bit float linear-RGB working buffer
+     * @param params   module-specific parameters (may be empty)
+     * @param cancel   cooperatively-checked flag the module may poll inside
+     *                 long inner loops to abort early
+     * @param progress fine-grained progress sink (Phase 11.N); long-running
+     *                 modules report their internal [0,1] fraction, others
+     *                 ignore it. Never null — use {@link ProgressReporter#NOOP}.
      */
-    Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel);
+    Mat apply(Mat buf, Map<String, Object> params, AtomicBoolean cancel,
+              ProgressReporter progress);
 }

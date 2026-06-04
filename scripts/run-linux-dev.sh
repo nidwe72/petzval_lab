@@ -45,6 +45,20 @@ if [ ! -x "$JAVA" ]; then
     JAVA="$(command -v java)"
 fi
 
+# Heavy-tier artifact locations. The AppImage's AppRun sets these from its
+# bundled copies; in dev we point them at the vendor/ + cpp/ build outputs so
+# Upscayl and DeepInv work without repackaging. Each is exported only if the
+# artifact exists, so a partial checkout still launches the light tier.
+UPSCAYL_LIB="$PROJECT_DIR/cpp/petzval_upscayl/build/libpetzval_upscayl.so"
+UPSCAYL_MODELS="$PROJECT_DIR/vendor/upscayl/models"
+VENV_ROOT="$PROJECT_DIR/vendor/python-venv"
+[ -f "$UPSCAYL_LIB" ] && export PETZVAL_UPSCAYL_LIB="$UPSCAYL_LIB"
+[ -d "$UPSCAYL_MODELS" ] && export PETZVAL_UPSCAYL_MODEL_DIR="$UPSCAYL_MODELS"
+[ -d "$VENV_ROOT" ] && export PETZVAL_PYTHON_VENV_ROOT="$VENV_ROOT"
+echo "upscayl lib:    ${PETZVAL_UPSCAYL_LIB:-<missing — Upscayl unavailable>}"
+echo "upscayl models: ${PETZVAL_UPSCAYL_MODEL_DIR:-<missing — Upscayl unavailable>}"
+echo "python venv:    ${PETZVAL_PYTHON_VENV_ROOT:-<missing — DeepInv uses system python3>}"
+
 # Start the sidecar on a kernel-assigned port; capture stdout to a pipe we
 # read the `READY port=N` line from.
 LOG="$(mktemp)"

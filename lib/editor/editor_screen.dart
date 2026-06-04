@@ -39,6 +39,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   String? _error;
   bool _rendering = false;
   bool _exporting = false;
+  /// Live render completion fraction [0,1] from the renderEvents subscription
+  /// (Phase 11.N); null when not rendering or before the first progress event.
+  double? _renderProgress;
   int _completedRenders = 0;
   int _renderSeq = 0;
   Timer? _autosaveTimer;
@@ -115,9 +118,19 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final recipe = _recipe;
     if (recipe == null) return;
     final mySeq = ++_renderSeq;
-    setState(() => _rendering = true);
+    setState(() {
+      _rendering = true;
+      _renderProgress = null;
+    });
     try {
-      final result = await _renderer.render(_renderRequest(recipe, fullRes: false));
+      final result = await _renderer.render(
+        _renderRequest(recipe, fullRes: false),
+        onProgress: (f) {
+          if (mounted && mySeq == _renderSeq) {
+            setState(() => _renderProgress = f);
+          }
+        },
+      );
       if (!mounted) return;
       // Drop stale results — a newer render fired while this one was in flight.
       if (mySeq != _renderSeq) return;
@@ -135,7 +148,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       setState(() => _error = 'render failed: $e');
     } finally {
       if (mounted && mySeq == _renderSeq) {
-        setState(() => _rendering = false);
+        setState(() {
+          _rendering = false;
+          _renderProgress = null;
+        });
       }
     }
   }
@@ -533,13 +549,30 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                 onPressed: _recipe == null || _exporting ? null : _share,
               ),
             if (_exporting || _rendering)
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 16),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Center(
-                  child: SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          // Determinate (with %) once we have a fraction from
+                          // the renderEvents subscription; indeterminate for
+                          // light renders / export.
+                          value: _rendering ? _renderProgress : null,
+                        ),
+                      ),
+                      if (_rendering && _renderProgress != null)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: Text('${(_renderProgress! * 100).round()}%',
+                              style: const TextStyle(fontSize: 12)),
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -1028,13 +1061,19 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     );
   }
 
+  /// "Cancel", with the live percentage appended once known (heavy renders).
+  String get _cancelLabel {
+    final p = _renderProgress;
+    return p == null ? 'Cancel' : 'Cancel · ${(p * 100).round()}%';
+  }
+
   Widget _buildDeepInvApplyButton(
       ThemeData theme, String instanceId, Map<String, dynamic> currentDeepInv) {
     if (_rendering) {
       return ElevatedButton.icon(
         onPressed: _cancelRender,
         icon: const Icon(Icons.cancel_outlined),
-        label: const Text('Cancel'),
+        label: Text(_cancelLabel),
       );
     }
     final hasUnapplied = _deepInvHasUnapplied(instanceId, currentDeepInv);
@@ -1080,7 +1119,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       return ElevatedButton.icon(
         onPressed: _cancelRender,
         icon: const Icon(Icons.cancel_outlined),
-        label: const Text('Cancel'),
+        label: Text(_cancelLabel),
       );
     }
     final hasUnapplied = _upscaylHasUnapplied(instanceId, currentUpscayl);

@@ -3,8 +3,10 @@
 Petzval Studio bundles or depends on the following third-party components. Each
 section names the component, its license, the upstream source, and where in the
 Petzval Studio distribution the component appears. This file satisfies the
-attribution requirements of permissive licenses (BSD-3-Clause, Apache-2.0, MIT)
-and is the discoverable record of copyleft dependencies (AGPL-3.0) we ship.
+attribution requirements of permissive licenses (BSD-3-Clause, Apache-2.0, MIT),
+the copyleft dependencies we ship (the GPL-2.0-with-classpath-exception slim JRE),
+and the non-commercial model weights (4xRemacri, CC-BY-NC-SA-4.0 — see that section
+for the public-/commercial-use restriction).
 
 This file lives at the project root in source distributions and is bundled into
 the Linux AppImage under `usr/share/doc/petzval-studio/THIRD_PARTY_LICENSES.md`
@@ -74,7 +76,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## 4xRemacri (model weights)
 
-- **License:** No formal license stated by the author; de facto permissive distribution via Hugging Face, OpenModelDB, and the Upscayl project.
+- **License:** **CC-BY-NC-SA-4.0** per the canonical OpenModelDB entry (verified 2026-06-01). This is **non-commercial** (NC) + ShareAlike (SA) + Attribution (BY). Personal and non-commercial use — including a free, attributed, non-commercial public deployment — is within terms; **any commercial use or commercial public hosting is prohibited** by this license. *Provenance caveat:* the weights were reportedly reuploaded from a third-party (Reddit) source, so even the CC-BY-NC-SA-4.0 designation is second-hand rather than declared by the original author. For a commercial public launch, replace Remacri with a permissively-licensed upscaler or obtain explicit licensing (SPEC §9.1, public-usage note). (Earlier drafts described this as "de facto permissive" — incorrect.)
 - **Author:** Foolhardy / FacehugmanIII
 - **Upstream:**
   - Original PyTorch weights: https://huggingface.co/FacehugmanIII/4x_foolhardy_Remacri
@@ -87,11 +89,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## deepinv
 
-- **License:** GNU Affero General Public License v3.0 (AGPL-3.0)
+- **License:** BSD-3-Clause (`Copyright (c) 2023, deepinv`) — verified directly against the upstream `LICENSE` file at the bundled `v0.4.0` tag on 2026-06-01. (Earlier drafts of this file recorded it as AGPL-3.0; that was incorrect.)
 - **Copyright:** deepinv contributors (see https://github.com/deepinv/deepinv/blob/main/AUTHORS)
 - **Upstream:** https://github.com/deepinv/deepinv
-- **License text:** https://github.com/deepinv/deepinv/blob/main/LICENSE
-- **Use in Petzval Studio:** Installed into the bundled Python sidecar venv (Phase 11.B). Petzval Studio's Java backend spawns a Python worker subprocess against this venv; deepinv is **not** linked, loaded, or otherwise combined with Petzval Studio's own code at the program level. AGPL's network-use clause may apply to the self-hosted Web build (SPEC §4.4) — to be reviewed before any public Web deployment.
+- **License text:** https://github.com/deepinv/deepinv/blob/v0.4.0/LICENSE
+- **Use in Petzval Studio:** Installed into the bundled Python sidecar venv (Phase 11.B); the Java backend spawns a Python worker subprocess against this venv. BSD-3-Clause is permissive — no copyleft, no network-use clause — so deepinv imposes only attribution (satisfied here) and carries no restriction on the self-hosted or public Web build.
 
 ---
 
